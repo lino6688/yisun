@@ -1,0 +1,37 @@
+# ---------- 依赖 / 构建产物 ----------
+node_modules/
+src-tauri/target/
+**/bin/
+**/obj/
+.vs/
+*.user
+*.suo
+# v2.4.0：发版产物（publish / zip / Setup），只在本地保留
+dist/
+
+# ---------- 日志 ----------
+*.log
+logs/
+
+# ---------- 归档包 / 录屏（体积大，留在本地） ----------
+*.zip
+*.7z
+*.rar
+*.mp4
+*.mov
+
+# ---------- 验证截图（tools 下大量过程截图，不入库） ----------
+tools/*.png
+tools/*.jpg
+tools/*.jpeg
+tests/**/*.png
+
+# ---------- 操作系统 ----------
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# ---------- 分析用抽帧（review 后可删）----------
+tools/frames-v213/
+tools/frames-v216/
+tools/layout-pre-v216.json

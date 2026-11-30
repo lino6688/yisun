@@ -1,0 +1,47 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- BUG-014：DPI 感知只能由 app.manifest 声明（WPF PerMonitorV2）；
+         ApplicationHighDpiMode 仅对 WinForms 生效，二者并存会触发 WFAC010 告警，
+         因此这里显式忽略该条与 WPF 场景冲突的告警。 -->
+    <NoWarn>$(NoWarn);WFAC010</NoWarn>
+    <!-- BUG-014：DPI 感知统一由 app.manifest 声明（WPF PerMonitorV2）；
+         不再设置 ApplicationHighDpiMode（该属性仅对 WinForms 生效，与 manifest 并存会触发 WFAC010 告警） -->
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
+    <!-- v2.4.0 改名一瞬 Yisun：只改 AssemblyName（→ Yisun.exe / 安装目录 / 快捷方式名），
+         RootNamespace 保持 LaunchDeck —— 改命名空间会牵连 7000+ 行 using，收益为零、风险极大，
+         用户不可感知；后续大版本再清。 -->
+    <AssemblyName>Yisun</AssemblyName>
+    <RootNamespace>LaunchDeck</RootNamespace>
+    <!-- 文件属性（资源管理器「详细信息」）里显示的名字 -->
+    <AssemblyTitle>一瞬</AssemblyTitle>
+    <Product>Yisun</Product>
+    <Company>一瞬 Yisun</Company>
+    <Description>一瞬 Yisun —— 一瞬之间，应用已开（Windows 全屏网格启动器）</Description>
+    <!-- 关于页与安装包显示的版本（SettingsWindow.GetVersion 读 Assembly 版本） -->
+    <Version>2.5.0</Version>
+    <FileVersion>2.5.0.0</FileVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Update="Assets\app.ico">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
+  <!-- v2.5.0：品牌图标与赞助收款码嵌入程序集（绿色版单目录复制即可，不依赖外部文件） -->
+  <ItemGroup>
+    <Resource Include="Assets\app-icon.png" />
+    <Resource Include="Assets\sponsor\wechat.png" />
+    <Resource Include="Assets\sponsor\alipay.jpg" />
+  </ItemGroup>
+
+</Project>

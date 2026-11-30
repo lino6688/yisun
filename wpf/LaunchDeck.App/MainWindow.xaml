@@ -1,0 +1,621 @@
+<Window x:Class="LaunchDeck.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:conv="clr-namespace:LaunchDeck.Services"
+        Title="一瞬"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="#00000000"
+        ShowInTaskbar="False"
+        Topmost="True"
+        ResizeMode="NoResize"
+        WindowStartupLocation="Manual"
+        FontFamily="{StaticResource UiFont}"
+        UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Display"
+        TextOptions.TextRenderingMode="ClearType">
+
+    <Window.Resources>
+        <!-- v2.2.2（方案 v1.2 / 规则 8）：文件夹 mini 预览网格的高度 = 行数 × 单元格边长，
+             顶对齐后网格只占应有高度；2 个成员时就是"上排两枚、靠上"，不再被吊在方块正中。
+             参数：行、列、图标边长（IconSize），留白 5 = ItemsControl.Margin。 -->
+        <conv:MiniGridHeightConverter x:Key="MiniGridHeight" />
+
+        <!-- v1.9：不再给每个图标挂 DropShadowEffect。实测 40 个图标各挂一个模糊特效时
+             每帧要重新光栅化 40 张离屏位图，翻页帧率被压到 30fps（关掉后 73fps）。
+             Win11 原生图标本身不带投影，文字可读性由标签的双层描边保证。 -->
+
+        <!-- 右键菜单：深色样式，跟随启动器配色（默认 WPF 菜单是浅色，夜间很刺眼） -->
+        <Style x:Key="MenuButtonStyle" TargetType="Button">
+            <Setter Property="Foreground" Value="#F2FFFFFF" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Padding" Value="12,8" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="Transparent" CornerRadius="6" Margin="2,1">
+                            <ContentPresenter Margin="{TemplateBinding Padding}"
+                                              HorizontalAlignment="Left" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#26FFFFFF" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Foreground" Value="#66FFFFFF" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="TileMenuItemStyle" TargetType="MenuItem">
+            <Setter Property="Foreground" Value="#F2FFFFFF" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="MenuItem">
+                        <Border x:Name="Bd" Background="Transparent" CornerRadius="6" Margin="4,1" Padding="12,8">
+                            <ContentPresenter ContentSource="Header" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsHighlighted" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#26FFFFFF" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Foreground" Value="#66FFFFFF" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="TileMenuSeparatorStyle" TargetType="Separator">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Separator">
+                        <Border Height="1" Background="#1FFFFFFF" Margin="10,4" />
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- FR-30：图块尺寸绑定窗口依赖属性，随屏幕/DPI 自适应缩放 -->
+        <DataTemplate x:Key="TileTemplate">
+            <Border x:Name="TileRoot" Tag="item"
+                    Width="{Binding TileW, RelativeSource={RelativeSource AncestorType=Window}}"
+                    Height="{Binding TileH, RelativeSource={RelativeSource AncestorType=Window}}"
+                    Background="Transparent" Cursor="Hand"
+                    HorizontalAlignment="Center" VerticalAlignment="Center"
+                    SnapsToDevicePixels="True"
+                    Visibility="{Binding TileVisibility}"
+                    IsHitTestVisible="{Binding TileHitTestVisible}"
+                    MouseLeftButtonDown="Item_Press"
+                    MouseMove="Item_MouseMove"
+                    MouseLeftButtonUp="Item_MouseUp"
+                    MouseEnter="Item_MouseEnter" MouseLeave="Item_MouseLeave"
+                    MouseRightButtonUp="Item_RightButtonUp">
+                <Grid x:Name="TileGrid">
+                    <!-- 应用图块 -->
+                    <StackPanel x:Name="AppPanel" Tag="app-panel" VerticalAlignment="Center">
+                        <Grid Height="{Binding IconBoxH, RelativeSource={RelativeSource AncestorType=Window}}">
+                            <Image x:Name="TileIcon" Source="{Binding Icon}"
+                                   Width="{Binding IconSize, RelativeSource={RelativeSource AncestorType=Window}}"
+                                   Height="{Binding IconSize, RelativeSource={RelativeSource AncestorType=Window}}"
+                                   Visibility="{Binding IconVisibility}" />
+                            <Border Width="{Binding IconSize, RelativeSource={RelativeSource AncestorType=Window}}"
+                                    Height="{Binding IconSize, RelativeSource={RelativeSource AncestorType=Window}}"
+                                    CornerRadius="12" Background="#26FFFFFF"
+                                    Visibility="{Binding PlaceholderVisibility}">
+                                <TextBlock Text="&#x2699;" FontSize="26" Foreground="#CCFFFFFF"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                        </Grid>
+                        <!-- BUG-033：名称双层阴影（浅色档自动减弱），主文字颜色随背景档切换 -->
+                        <Grid Margin="0,7,0,0">
+                            <TextBlock Text="{Binding Name}"
+                                       FontSize="{Binding NameFontSize, RelativeSource={RelativeSource AncestorType=Window}}"
+                                       Foreground="{Binding LabelShadowBrush, RelativeSource={RelativeSource AncestorType=Window}}"
+                                       TextAlignment="Center" Margin="0,1.2,0,0"
+                                       TextTrimming="CharacterEllipsis" />
+                            <TextBlock x:Name="TileName" Text="{Binding Name}"
+                                       FontSize="{Binding NameFontSize, RelativeSource={RelativeSource AncestorType=Window}}"
+                                       Foreground="{Binding TileForeground, RelativeSource={RelativeSource AncestorType=Window}}"
+                                       TextAlignment="Center"
+                                       TextTrimming="CharacterEllipsis" />
+                        </Grid>
+                    </StackPanel>
+
+                    <!-- v1.1 修正①：文件夹 = 毛玻璃容器 + 2×2 迷你成员图标预览 + 名称（禁止数量角标/首图标替身） -->
+                    <StackPanel x:Name="FolderPanel" Visibility="Collapsed" VerticalAlignment="Center">
+                        <Grid Height="{Binding IconBoxH, RelativeSource={RelativeSource AncestorType=Window}}">
+                            <Border Tag="folderbox"
+                                    Width="{Binding IconSize, RelativeSource={RelativeSource AncestorType=Window}}"
+                                    Height="{Binding IconSize, RelativeSource={RelativeSource AncestorType=Window}}"
+                                    CornerRadius="{Binding FolderRadius, RelativeSource={RelativeSource AncestorType=Window}}"
+                                    Background="#29FFFFFF" BorderBrush="#47FFFFFF" BorderThickness="1">
+                                <ItemsControl x:Name="FolderPreview" Tag="folder-preview"
+                                              ItemsSource="{Binding PreviewMembers}" Margin="5"
+                                              IsHitTestVisible="False">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <!-- v1.9.5：预览格数随成员数变化（1 → 1×1 / 2 → 1×2 / 3~4 → 2×2 / 5~9 → 3×3）
+                                                 v2.2.2（方案 v1.2 / 规则 8）：网格**顶对齐** —— 高度只取应有的
+                                                 行数 × 单元格边长，贴到容器顶部开始排，不垂直居中。
+                                                 v2.3.2（BUG-129）：行/列/高度**全部来自同一个 PreviewGrid 规格对象** ——
+                                                 以前是三条独立绑定，成员数变化的中间帧会出现 Rows=2 而 Columns=1，
+                                                 UniformGrid 就把 2 枚图标排成竖的一列（用户截图现象）。 -->
+                                            <UniformGrid Rows="{Binding PreviewGrid.Rows}" Columns="{Binding PreviewGrid.Cols}"
+                                                         VerticalAlignment="Top">
+                                                <UniformGrid.Height>
+                                                    <MultiBinding Converter="{StaticResource MiniGridHeight}">
+                                                        <Binding Path="PreviewGrid" />
+                                                        <Binding Path="IconSize" RelativeSource="{RelativeSource AncestorType=Window}" />
+                                                    </MultiBinding>
+                                                </UniformGrid.Height>
+                                            </UniformGrid>
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Grid Margin="1.5">
+                                                <Image Source="{Binding Icon}" />
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </Border>
+                        </Grid>
+                        <TextBlock Text="{Binding Name}"
+                                   FontSize="{Binding NameFontSize, RelativeSource={RelativeSource AncestorType=Window}}"
+                                   Foreground="{Binding TileForeground, RelativeSource={RelativeSource AncestorType=Window}}"
+                                   TextAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,7,0,0" />
+                    </StackPanel>
+
+                    <!-- v2.2.1（方案 v1.1 / 规则 7）：合并锁定 = **槽位内原地变形**，不是浮层。
+                         这一层直接长在目标图块里：容器尺寸/圆角/名称字号与一层文件夹图块完全一致，
+                         锁定期间显示并把 AppPanel 压透明 —— 用户看到的是"这个格子变成了文件夹"，
+                         而不是"屏幕上弹出一张卡片"。逐项对应规则 7 的硬性禁止项：
+                         无超槽位悬浮卡片、无整页遮罩、无居中大预览、无大号标题。 -->
+                    <Grid x:Name="MergeSkin" Tag="merge-skin" Visibility="Collapsed"
+                          VerticalAlignment="Center" IsHitTestVisible="False">
+                        <StackPanel>
+                            <Grid Height="{Binding IconBoxH, RelativeSource={RelativeSource AncestorType=Window}}">
+                                <Border x:Name="MergeSkinBox" Tag="merge-skin-box"
+                                        Width="{Binding IconSize, RelativeSource={RelativeSource AncestorType=Window}}"
+                                        Height="{Binding IconSize, RelativeSource={RelativeSource AncestorType=Window}}"
+                                        CornerRadius="{Binding FolderRadius, RelativeSource={RelativeSource AncestorType=Window}}"
+                                        Background="#29FFFFFF" BorderBrush="#47FFFFFF" BorderThickness="1">
+                                    <!-- 2 成员横排靠上（与合出来的文件夹图块同一排布；v2.2.2 顶对齐，见规则 8） -->
+                                    <UniformGrid x:Name="MergeSkinGrid" Tag="merge-skin-grid"
+                                                 Rows="1" Columns="2" Margin="5" VerticalAlignment="Top"
+                                                 Height="{Binding IconSize, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource MiniGridHeight}, ConverterParameter='1,2'}">
+                                        <Grid Margin="1.5"><Image Tag="merge-skin-a" /></Grid>
+                                        <Grid Margin="1.5"><Image Tag="merge-skin-b" /></Grid>
+                                    </UniformGrid>
+                                </Border>
+                            </Grid>
+                            <TextBlock Text="未命名文件夹"
+                                       FontSize="{Binding NameFontSize, RelativeSource={RelativeSource AncestorType=Window}}"
+                                       Foreground="{Binding TileForeground, RelativeSource={RelativeSource AncestorType=Window}}"
+                                       TextAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,7,0,0" />
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- FR-20：wiggle 模式 × 隐藏角标（设计稿：白底 + 深色 ✕） -->
+                    <Border x:Name="WiggleBadge" Tag="badge" Width="24" Height="24" CornerRadius="12"
+                            Background="#FFF2F4F5" HorizontalAlignment="Right" VerticalAlignment="Top"
+                            Margin="{Binding BadgeMargin, RelativeSource={RelativeSource AncestorType=Window}}" Cursor="Hand"
+                            Visibility="{Binding WiggleBadgeVisibility, RelativeSource={RelativeSource AncestorType=Window}}"
+                            MouseLeftButtonDown="Badge_Click">
+                        <TextBlock Text="&#x2715;" FontSize="12" FontWeight="Bold" Foreground="#FF1F2933"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </Grid>
+            </Border>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Kind}" Value="folder">
+                    <Setter TargetName="AppPanel" Property="Visibility" Value="Collapsed" />
+                    <Setter TargetName="FolderPanel" Property="Visibility" Value="Visible" />
+                </DataTrigger>
+                <!-- 删除后的空位：占住原格位（不补齐后续图标），但什么都不画、不参与命中 -->
+                <DataTrigger Binding="{Binding Kind}" Value="hole">
+                    <Setter TargetName="TileGrid" Property="Visibility" Value="Collapsed" />
+                </DataTrigger>
+                <!-- v1.9：图标投影已移除（每个图标一个模糊特效会让翻页/拖拽掉到 30fps） -->
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <!-- v1.9.6：拖拽幽灵模板 —— 与网格图块同一套视觉（应用 = 图标；文件夹 = 毛玻璃 + 九宫格预览），
+             尺寸取 IconSize，随设置里的图标尺寸联动。不带名称行：幽灵以鼠标为中心，名称会挡住落点 -->
+        <DataTemplate x:Key="GhostTemplate">
+            <Grid Width="{Binding IconSize, RelativeSource={RelativeSource AncestorType=Window}}"
+                  Height="{Binding IconSize, RelativeSource={RelativeSource AncestorType=Window}}">
+                <Image Source="{Binding Icon}" Visibility="{Binding IconVisibility}" />
+                <!-- v2.1.4：拖拽"选中蒙层" —— 全屏压暗已去掉，只压被拖起的那枚图标。
+                     用图标自身当透明度蒙版：暗色只落在图标像素上，圆形/圆角图标不会被方形蒙层
+                     多出四个角，和标签/空白完全无关（幽灵本来就不带名称行）。 -->
+                <Rectangle x:Name="GhostMask" Fill="#4D000000" IsHitTestVisible="False">
+                    <Rectangle.OpacityMask>
+                        <ImageBrush ImageSource="{Binding Icon}" Stretch="Uniform" />
+                    </Rectangle.OpacityMask>
+                </Rectangle>
+                <Border x:Name="GhostFolder" Visibility="Collapsed"
+                        CornerRadius="{Binding FolderRadius, RelativeSource={RelativeSource AncestorType=Window}}"
+                        Background="#29FFFFFF" BorderBrush="#47FFFFFF" BorderThickness="1">
+                    <ItemsControl ItemsSource="{Binding PreviewMembers}" Margin="5" IsHitTestVisible="False">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <!-- v2.2.2（规则 8）：与网格里的文件夹图块同一套顶对齐 mini 排布，
+                                     否则拖起来的那枚和落下去的那枚长得不一样。
+                                     v2.3.2（BUG-129）：同上，行/列/高度统一来自 PreviewGrid。 -->
+                                <UniformGrid Rows="{Binding PreviewGrid.Rows}" Columns="{Binding PreviewGrid.Cols}"
+                                             VerticalAlignment="Top">
+                                    <UniformGrid.Height>
+                                        <MultiBinding Converter="{StaticResource MiniGridHeight}">
+                                            <Binding Path="PreviewGrid" />
+                                            <Binding Path="IconSize" RelativeSource="{RelativeSource AncestorType=Window}" />
+                                        </MultiBinding>
+                                    </UniformGrid.Height>
+                                </UniformGrid>
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Grid Margin="1.5">
+                                    <Image Source="{Binding Icon}" />
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </Border>
+                <!-- v2.1.5：拖拽文件夹时的同一套"选中蒙层"。文件夹幽灵形状是确定的圆角矩形，
+                     直接叠一个同圆角（FolderRadius）的暗色层，压在毛玻璃与九宫格预览之上，
+                     和应用图标一样读成"这枚被拿起来了"。 -->
+                <Border x:Name="GhostFolderMask" Visibility="Collapsed"
+                        CornerRadius="{Binding FolderRadius, RelativeSource={RelativeSource AncestorType=Window}}"
+                        Background="#4D000000" IsHitTestVisible="False" />
+            </Grid>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Kind}" Value="folder">
+                    <Setter TargetName="GhostFolder" Property="Visibility" Value="Visible" />
+                    <Setter TargetName="GhostFolderMask" Property="Visibility" Value="Visible" />
+                    <!-- 应用图标的蒙层用图标自身当蒙版；文件夹走上面的圆角层，两者互斥 -->
+                    <Setter TargetName="GhostMask" Property="Visibility" Value="Collapsed" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <!-- BUG-013：整块网格居中（左右留白相等）；块内条目从左上角起排，末页不满不漂移 -->
+        <ItemsPanelTemplate x:Key="PagePanel">
+            <WrapPanel Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Top"
+                       ItemWidth="{Binding CellW, RelativeSource={RelativeSource AncestorType=Window}}"
+                       ItemHeight="{Binding CellH, RelativeSource={RelativeSource AncestorType=Window}}" />
+        </ItemsPanelTemplate>
+    </Window.Resources>
+
+    <Grid x:Name="Root" Background="#00000000"
+          MouseLeftButtonDown="Root_MouseLeftButtonDown"
+          MouseMove="Root_MouseMove"
+          MouseLeftButtonUp="Root_MouseLeftButtonUp"
+          PreviewMouseWheel="Root_PreviewMouseWheel">
+        <Grid.ContextMenu>
+            <ContextMenu Opened="PopupMenu_Opened">
+                <MenuItem Header="整理图标（隐藏不需要的）" Click="WiggleMenu_Click" />
+            </ContextMenu>
+        </Grid.ContextMenu>
+
+        <!-- v2.0（Flare 对标 T2-B/C）：模糊底图。wallpaper 档读壁纸文件、snapshot 档抓桌面，
+             都由 RefreshBackdropSnapshot() 在 Show 之前准备好；system 档保持 Collapsed。
+             v2.0.2：源图是 1/4 缩略图（720×480），靠下面的 HighQuality 在 GPU 上放大到全屏 ——
+             在 C# 里放大要 1.5s，GPU 是免费的，观感还更均匀。 -->
+        <Image x:Name="BackdropShot" Visibility="Collapsed" Stretch="UniformToFill"
+               IsHitTestVisible="False"
+               RenderOptions.BitmapScalingMode="HighQuality" />
+
+        <!-- FR-40：遮罩层（alpha=0 时完全透明，不绘制任何底色） -->
+        <Border x:Name="Overlay" Background="#6614181F" />
+
+        <!-- v2.0（Flare 对标 T2）：顶部/底部渐变压暗。
+             作用：把搜索框、页码从背景里"托"出来，同时避免整屏均匀变暗显得像灰板。
+             纯色档会把它收起（纯色背景再加渐变会显脏）。 -->
+        <Border x:Name="OverlayVignette" IsHitTestVisible="False">
+            <Border.Background>
+                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                    <GradientStop Color="#38000000" Offset="0" />
+                    <GradientStop Color="#00000000" Offset="0.26" />
+                    <GradientStop Color="#00000000" Offset="0.70" />
+                    <GradientStop Color="#42000000" Offset="1" />
+                </LinearGradientBrush>
+            </Border.Background>
+        </Border>
+
+        <!-- I-4 滑动边界：PageHost 横跨全屏（左右 0 边距），裁剪边界 = 物理屏幕边缘。
+             静止时网格仍按块宽居中（左右留白 = cellW/2），滑动时图标可以滑到屏幕边上才被裁掉。
+             上下边距由 ComputeLayout 按 bandTop+air / bandBottom+air 设置，这里只留兜底值 -->
+        <Grid x:Name="PageHost" ClipToBounds="True" Margin="0,103,0,79">
+                <ItemsControl x:Name="PageA" ItemTemplate="{StaticResource TileTemplate}"
+                              ItemsPanel="{StaticResource PagePanel}"
+                              HorizontalAlignment="Center" VerticalAlignment="Center"
+                              Width="{Binding GridBlockW, RelativeSource={RelativeSource AncestorType=Window}}"
+                              Height="{Binding GridBlockH, RelativeSource={RelativeSource AncestorType=Window}}" />
+                <ItemsControl x:Name="PageB" ItemTemplate="{StaticResource TileTemplate}"
+                              ItemsPanel="{StaticResource PagePanel}" Visibility="Collapsed"
+                              HorizontalAlignment="Center" VerticalAlignment="Center"
+                              Width="{Binding GridBlockW, RelativeSource={RelativeSource AncestorType=Window}}"
+                              Height="{Binding GridBlockH, RelativeSource={RelativeSource AncestorType=Window}}" />
+                <!-- v2.0 T1：第三槽。连续翻页要跨多页时，中间页必须有地方渲染 -->
+                <ItemsControl x:Name="PageC" ItemTemplate="{StaticResource TileTemplate}"
+                              ItemsPanel="{StaticResource PagePanel}" Visibility="Collapsed"
+                              HorizontalAlignment="Center" VerticalAlignment="Center"
+                              Width="{Binding GridBlockW, RelativeSource={RelativeSource AncestorType=Window}}"
+                              Height="{Binding GridBlockH, RelativeSource={RelativeSource AncestorType=Window}}" />
+                <TextBlock x:Name="SearchEmpty" Text="没有匹配的应用　·　Enter 重新扫描" FontSize="16" Foreground="#B3FFFFFF"
+                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                           Visibility="Collapsed" />
+                <!-- D-04：扫描中间态——扫描完成且结果为空才显示"还没有发现应用"空态 -->
+                <TextBlock x:Name="ScanningState" Text="正在扫描应用…" FontSize="17" Foreground="#B3FFFFFF"
+                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                           Visibility="Collapsed" />
+                <!-- 首次启动空态（设计稿状态卡：空态不弹窗） -->
+                <StackPanel x:Name="EmptyState" Visibility="Collapsed"
+                            HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <TextBlock Text="还没有发现应用" FontSize="17" Foreground="#E6FFFFFF"
+                               HorizontalAlignment="Center" TextAlignment="Center">
+                        <TextBlock.Effect>
+                            <DropShadowEffect BlurRadius="8" ShadowDepth="0" Opacity="0.6" Color="Black" />
+                        </TextBlock.Effect>
+                    </TextBlock>
+                    <Button x:Name="RescanBtn" Content="重新扫描" Width="120" Height="34" Margin="0,14,0,0"
+                            Cursor="Hand" Click="RescanBtn_Click" Focusable="False">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border x:Name="Bg" CornerRadius="17" Background="#33FFFFFF" BorderBrush="#55FFFFFF" BorderThickness="1">
+                                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True">
+                                        <Setter TargetName="Bg" Property="Background" Value="#4DFFFFFF" />
+                                    </Trigger>
+                                    <Trigger Property="IsPressed" Value="True">
+                                        <Setter TargetName="Bg" Property="Background" Value="#66FFFFFF" />
+                                    </Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Button.Template>
+                    </Button>
+                </StackPanel>
+            </Grid>
+
+        <!-- v2.0 T3：拖拽到屏幕边缘的蓄力光带。停留 340ms 才翻页，这条光带负责
+             "我正在蓄力/还没到时间"的反馈，避免用户以为卡住了。纯装饰，不参与命中。 -->
+        <Border x:Name="EdgeHintLeft" Width="3" Height="120" Opacity="0"
+                HorizontalAlignment="Left" VerticalAlignment="Center" Margin="10,0,0,0"
+                CornerRadius="2" Background="#FFFFFFFF" IsHitTestVisible="False">
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="12" ShadowDepth="0" Color="White" Opacity="0.8" />
+            </Border.Effect>
+        </Border>
+        <Border x:Name="EdgeHintRight" Width="3" Height="120" Opacity="0"
+                HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,10,0"
+                CornerRadius="2" Background="#FFFFFFFF" IsHitTestVisible="False">
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="12" ShadowDepth="0" Color="White" Opacity="0.8" />
+            </Border.Effect>
+        </Border>
+
+        <!-- 顶/底占位与页码圆点：叠在 PageHost 之上（本身透明，只有子元素参与命中，不会挡住网格点击） -->
+        <!-- BUG-066：LastChildFill 默认 True，最后一个子元素会被拉伸填满剩余空间、忽略 Dock="Bottom"，
+             页码圆点因此被排到搜索框正下方。显式关掉填充，底部容器才会真正贴屏幕下沿。 -->
+        <!-- v2.3.1（方案 v1.1 / 改造 1 口径修正）：展开文件夹时这一层要和主网格、搜索框**一起淡出**
+             （顶/底占位 + 页码圆点），背后只留壁纸，和 mac 一致 -->
+        <DockPanel x:Name="ChromeDock" Margin="16,14,16,10" LastChildFill="False">
+            <!-- BUG-030：搜索框改为覆盖层绘制，这里只占位保持布局高度稳定（不因搜索态重排）；高度由 ComputeLayout 设为 searchTop+40 -->
+            <Border x:Name="HeaderStack" DockPanel.Dock="Top" Height="71" Background="#00000000" />
+            <!-- 页码圆点：MinHeight 固定占位 —— 页数在 1/2 之间来回时不再改变可用高度 -->
+            <StackPanel DockPanel.Dock="Bottom" HorizontalAlignment="Center" MinHeight="28">
+                <!-- v1.1 修正②：底部仅保留页码圆点，统计状态条移入设置 → 帮助与诊断 -->
+                <StackPanel x:Name="DotsPanel" Orientation="Horizontal" HorizontalAlignment="Center"
+                            Margin="0,2,0,2" />
+                <TextBlock x:Name="StatusText" Text="" FontSize="12" Foreground="#99FFFFFF"
+                           HorizontalAlignment="Center" Margin="0,0,0,6"
+                           Visibility="Collapsed" />
+                <!-- FR-65：fps 探针（状态栏常显实时帧率；不带参数时 Collapsed、零开销） -->
+                <TextBlock x:Name="FpsText" Text="" FontSize="12" Foreground="#CC8FD8FF"
+                           HorizontalAlignment="Center" Margin="0,0,0,6"
+                           Visibility="Collapsed" />
+            </StackPanel>
+        </DockPanel>
+
+        <!-- v1.1 修正②：顶部只保留搜索框（常驻，直接键入即搜）；齿轮收进搜索框右侧。
+             宽/距顶/圆角由 ComputeLayout 按 R-1 公式设置（clamp(0.30W,320,480) × 40，距顶 clamp(0.032H,26,44)），这里只留兜底值 -->
+        <Border x:Name="SearchBox" Width="420" Height="40" CornerRadius="20"
+                Background="#8C141C22" BorderBrush="#40FFFFFF" BorderThickness="1"
+                HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,14,0,0">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBox x:Name="SearchInput" Margin="18,0,6,0" Background="Transparent" BorderThickness="0"
+                         Foreground="White" FontSize="14" VerticalAlignment="Center" CaretBrush="White"
+                         TextChanged="SearchInput_TextChanged"
+                         PreviewKeyDown="SearchInput_PreviewKeyDown" />
+                <TextBlock x:Name="SearchPlaceholder" Text="搜索" FontSize="13" Foreground="#99FFFFFF"
+                           Margin="18,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False" />
+                <TextBlock x:Name="SearchHint" Grid.Column="1" Text="Esc 关闭 · Enter 启动"
+                           FontSize="11" Foreground="#99FFFFFF" Margin="0,0,6,0"
+                           VerticalAlignment="Center" IsHitTestVisible="False" Visibility="Collapsed" />
+                <!-- BUG-032：设置入口从右下角常驻齿轮改为搜索框内图标 -->
+                <Button x:Name="SettingsBtn" Grid.Column="2" Width="28" Height="28" Margin="0,0,6,0"
+                        Cursor="Hand" ToolTip="设置（也可以右键托盘图标）"
+                        Click="SettingsBtn_Click" Focusable="False" Background="Transparent">
+                    <Button.Template>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="Bg" CornerRadius="14" Background="#00000000">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="Bg" Property="Background" Value="#33FFFFFF" />
+                                </Trigger>
+                                <Trigger Property="IsPressed" Value="True">
+                                    <Setter TargetName="Bg" Property="Background" Value="#4DFFFFFF" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Button.Template>
+                    <TextBlock Text="&#xE713;" FontFamily="Segoe MDL2 Assets" FontSize="14"
+                               Foreground="#D9FFFFFF" />
+                </Button>
+            </Grid>
+        </Border>
+
+        <!-- BUG-009：轻提示（非模态，2s 自动消失） -->
+        <Border x:Name="ToastHost" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Bottom"
+                Margin="0,0,0,72" CornerRadius="10" Background="#E6202530"
+                BorderBrush="#33FFFFFF" BorderThickness="1" Padding="16,9" IsHitTestVisible="False">
+            <TextBlock x:Name="ToastText" Text="" FontSize="13" Foreground="#F2FFFFFF" />
+        </Border>
+
+        <!-- FR-22（轻量版）：文件夹展开视图 -->
+        <!-- v2.3.0（文件夹打开样式方案 v1.0 / 改造 1、3、4、5）：
+             ① **整页黑遮罩 FolderScrim 删除** —— 展开后壁纸、四周亮度全都不变。
+             ③ 标题移到卡片**外**上方（纵向：标题 → 16px → 卡片）。
+             ④ 卡片宽高在 FitFolderCard() 里按「主网格列数 × 图块宽 + 成员间距」与成员行数算。
+             ⑤ 圆角 18 → 24。
+             v2.3.1（方案 v1.1 修正）：① "去遮罩"不等于"背景图标保留" —— mac 展开时背后**只有模糊壁纸、
+             没有图标**，所以展开时主网格/搜索框/圆点整体淡出（SetChromeVisible），壁纸保持；
+             ③ 标题 14 → 17px、白 90%、托底阴影加厚；⑤ 成员四周加间距（MemberGapX/Y），
+             ② 增强档玻璃：卡片背后贴一层「背后壁纸的原位裁切」（FolderGlass + VisualBrush），再叠半透明色。 -->
+        <Grid x:Name="FolderOverlay" Visibility="Collapsed" Background="Transparent"
+              MouseLeftButtonDown="FolderBackdrop_Click">
+            <!-- 整条纵向内容居中；FolderSheetShift 再上移"标题块的一半"，让**卡片本体**落在屏幕正中 -->
+            <StackPanel x:Name="FolderSheet" HorizontalAlignment="Center" VerticalAlignment="Center">
+                <StackPanel.RenderTransform>
+                    <TranslateTransform x:Name="FolderSheetShift" Y="0" />
+                </StackPanel.RenderTransform>
+
+                <!-- 标题（卡片外上方）：点击进入重命名；编辑框与标题同位置叠放，宽度自适应
+                     v1.1：14 → 17px（14 实测偏小），白 90%，卡片外没有压暗层 → 托底阴影加厚 -->
+                <Grid x:Name="FolderTitleHost" Margin="0,0,0,16" HorizontalAlignment="Center">
+                    <TextBlock x:Name="FolderTitle" Text="" FontSize="17" FontWeight="Normal"
+                               Foreground="#E6FFFFFF" HorizontalAlignment="Center" Cursor="Hand"
+                               Padding="10,2" TextAlignment="Center"
+                               MouseLeftButtonDown="FolderTitle_Click" ToolTip="点击重命名">
+                        <TextBlock.Effect>
+                            <DropShadowEffect BlurRadius="10" ShadowDepth="1" Direction="270"
+                                              Opacity="0.70" Color="Black" />
+                        </TextBlock.Effect>
+                    </TextBlock>
+                    <TextBox x:Name="FolderTitleBox" Visibility="Collapsed" FontSize="17"
+                             MinWidth="180" HorizontalAlignment="Center" HorizontalContentAlignment="Center"
+                             Background="#40FFFFFF" Foreground="White" CaretBrush="White"
+                             BorderBrush="#99FFFFFF" BorderThickness="1" Padding="8,3"
+                             SelectionBrush="#80FFFFFF"
+                             KeyDown="FolderTitleBox_KeyDown" LostFocus="FolderTitleBox_LostFocus" />
+                </Grid>
+
+                <!-- 卡片：宽高在 OpenFolder → FitFolderCard 里按列数/行数写，这里只留圆角与内边距。
+                     内部分三层：①FolderGlass = 背后壁纸的原位裁切（增强档"真毛玻璃"，Viewbox 在
+                     UpdateFolderGlassRect 里按卡片在窗口里的位置实时对齐）②FolderTint = 半透明深色 + 顶亮下暗
+                     ③成员网格。三层都在 FolderCard 里 → FLIP 缩放/淡出时一起动，不会错位。 -->
+                <Border x:Name="FolderCard" CornerRadius="24" Background="Transparent"
+                        BorderBrush="#26FFFFFF" BorderThickness="1"
+                        HorizontalAlignment="Center" VerticalAlignment="Center" Padding="20,20"
+                        MouseLeftButtonDown="FolderCard_Click">
+                    <Grid>
+                        <Border x:Name="FolderGlass" CornerRadius="23" Margin="-20" IsHitTestVisible="False">
+                            <Border.Background>
+                                <!-- VisualBrush 指向主背景那张模糊壁纸：Viewbox 用绝对坐标 = 卡片在窗口里的矩形，
+                                     于是卡片里显示的就是"卡片背后那块壁纸"，不需要自己做 cover 裁剪换算。
+                                     Stretch=Fill + 左/上对齐，保证像素一一对应。 -->
+                                <VisualBrush x:Name="FolderGlassBrush" Visual="{Binding ElementName=BackdropShot}"
+                                             Stretch="Fill" AlignmentX="Left" AlignmentY="Top"
+                                             ViewboxUnits="Absolute" />
+                            </Border.Background>
+                        </Border>
+                        <Border x:Name="FolderTint" CornerRadius="23" Margin="-20" IsHitTestVisible="False" />
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                            <ItemsControl x:Name="FolderMembers" ItemTemplate="{StaticResource TileTemplate}">
+                                <!-- v2.3.0：成员列数 = 主网格生效列数（默认 7），宽度也按同一格宽算，
+                                     所以图块尺度与主网格完全一致；成员少时不缩列（缩列会把图块拉宽）。
+                                     v2.3.1（方案 v1.1）：图块四周加间距（左右 8 / 上下 14），
+                                     两行成员之间能明显看到卡片底色（对齐 mac 截图的留白） -->
+                                <ItemsControl.ItemContainerStyle>
+                                    <Style TargetType="ContentPresenter">
+                                        <Setter Property="Margin" Value="8,14" />
+                                    </Style>
+                                </ItemsControl.ItemContainerStyle>
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <UniformGrid Columns="7" HorizontalAlignment="Stretch" VerticalAlignment="Top" />
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                            </ItemsControl>
+                        </ScrollViewer>
+                    </Grid>
+                </Border>
+            </StackPanel>
+        </Grid>
+
+        <!-- 拖拽幽灵层（跟随鼠标，不参与命中）。
+             v1.9.6：幽灵不再是写死的 68px 方块 —— 直接复用图块视觉（GhostTemplate），
+             尺寸 = 图标尺寸、文件夹带九宫格预览，与网格里的图标完全一致；
+             位移仍走 TranslateTransform（纯合成层平移，鼠标再快也不压 UI 线程） -->
+        <Canvas x:Name="DragLayer" IsHitTestVisible="False" Visibility="Collapsed">
+            <!-- v2.2.2（方案 v1.2 / 规则 2、规则 7）：这里原来有一个「蓄力圈」(MergeRing) ——
+                 悬停到目标上画一圈白色描边、随驻留时间收缩收满。用户实测后明确不要：
+                 白框太突兀，而且它把人眼注意力从"图标本身"拉到了一个外框上。
+                 现在充能反馈完全落在**目标图标自己**身上：驻留期间 1.0 → 1.06 缓慢放大（见 ChargeTile），
+                 没有任何描边/外框/浮层。 -->
+
+            <!-- v2.2.0（拖拽入文件夹方案 v1.0 / 规则 5）：幽灵多一层缩放 —— 悬停到目标上时缩到 0.9
+                 并降透明，让用户同时看见"手上这枚"和"要落的那枚"，不再整个盖住目标。
+                 变换组顺序：先缩放（绕中心）再平移，平移量按未缩放尺寸算，中心始终跟手。 -->
+            <ContentControl x:Name="Ghost" ContentTemplate="{StaticResource GhostTemplate}"
+                            Opacity="0.95" RenderTransformOrigin="0.5,0.5">
+                <ContentControl.RenderTransform>
+                    <TransformGroup>
+                        <ScaleTransform x:Name="GhostScale" ScaleX="1" ScaleY="1" />
+                        <TranslateTransform x:Name="GhostMove" />
+                    </TransformGroup>
+                </ContentControl.RenderTransform>
+                <ContentControl.Effect>
+                    <!-- 单元素投影：幽灵是合成层平移，阴影只光栅化一次，可接受 -->
+                    <DropShadowEffect BlurRadius="16" ShadowDepth="4" Direction="270"
+                                      Opacity="0.45" Color="Black" />
+                </ContentControl.Effect>
+            </ContentControl>
+
+            <!-- v2.2.1（方案 v1.1 / 规则 7）：这里原来有一个 MergePreview 浮层
+                 （DragLayer 上的毛玻璃卡片 + 2×2 mini 图标 + 「未命名文件夹」标题）。
+                 它是一个"叠在屏幕上"的独立元素：尺寸虽等于图标，但有 0.86→1 的缩放弹出、
+                 与网格图块各自独立排版（文字基线/圆角都可能差 1px），松手后图块重建还要再跳一下。
+                 现在改成图块内的 MergeSkin（见 TileTemplate）：锁定就是"那个格子原地变成文件夹"，
+                 零浮层、零缩放弹出，与落库后的真文件夹图块逐像素一致。 -->
+        </Canvas>
+
+        <!-- 图标右键菜单：做在窗口内。WPF ContextMenu 是独立 HWND，会被 Topmost 主窗口压在图块下面 -->
+        <Canvas x:Name="MenuLayer" Visibility="Collapsed" Background="Transparent">
+            <Border x:Name="TileMenuPanel" Width="196" Background="#F5171B22"
+                    BorderBrush="#33FFFFFF" BorderThickness="1" CornerRadius="10" Padding="4">
+                <Border.Effect>
+                    <DropShadowEffect BlurRadius="18" ShadowDepth="4" Opacity="0.55" Color="Black" />
+                </Border.Effect>
+                <StackPanel>
+                    <Button x:Name="MenuOpenItem" Content="打开" Style="{StaticResource MenuButtonStyle}"
+                            Click="TileMenuOpen_Click" />
+                    <Button x:Name="MenuLocateItem" Content="打开文件位置" Style="{StaticResource MenuButtonStyle}"
+                            Click="TileMenuLocate_Click" />
+                    <Border Height="1" Background="#1FFFFFFF" Margin="10,4" />
+                    <Button x:Name="MenuRemoveItem" Content="移除" Style="{StaticResource MenuButtonStyle}"
+                            Click="TileMenuRemove_Click" />
+                </StackPanel>
+            </Border>
+        </Canvas>
+    </Grid>
+</Window>
