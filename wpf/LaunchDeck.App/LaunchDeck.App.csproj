@@ -27,8 +27,8 @@
     <Company>一瞬 Yisun</Company>
     <Description>一瞬 Yisun —— 一瞬之间，应用已开（Windows 全屏网格启动器）</Description>
     <!-- 关于页与安装包显示的版本（SettingsWindow.GetVersion 读 Assembly 版本） -->
-    <Version>2.5.0</Version>
-    <FileVersion>2.5.0.0</FileVersion>
+    <Version>2.5.1</Version>
+    <FileVersion>2.5.1.0</FileVersion>
   </PropertyGroup>
 
   <ItemGroup>

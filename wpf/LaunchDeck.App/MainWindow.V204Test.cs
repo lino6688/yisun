@@ -1071,10 +1071,20 @@ public partial class MainWindow
                         Root.ActualWidth * 0.5, Root.ActualHeight * 0.9));   // 先摆好幽灵，别让它停在 0,0
 
                     // ① 悬停期（未锁定）：幽灵 0.55 档
+                    // 采样必须是同步的：自检没有真实鼠标，手摆的 _hoverTile 会被 40ms 心跳按
+                    // 光标真实位置清掉（→ 幽灵回到 1.0/0.95），等 200ms 再读就是掷骰子。
+                    // 用 reduceMotion 让 RefreshGhostLook 立刻落到目标值，读到的才是最终态。
+                    var savedReduceMotion = _reduceMotion;
+                    _reduceMotion = true;
                     RefreshGhostLook();
-                    await Task.Delay(200);
                     var hoverGhostScale = GhostScale.ScaleX;
                     var hoverGhostOpacity = Ghost.Opacity;
+                    _reduceMotion = savedReduceMotion;
+
+                    // 心跳可能已把悬停清掉，展示预览前再摆一次
+                    _hoverTile = r15Target.Tile as Border;
+                    _hoverSlotIndex = r15Target.Slot;
+                    _hoverZone = DropZone.Center;
                     var g15 = $"诊断 hoverTile={_hoverTile is not null} zone={_hoverZone} "
                         + $"cand={_hoverCandidateSlot} dragging={_dragging} locked={_mergePreviewTarget is not null}";
 

@@ -50,19 +50,30 @@ public static class UpdateChecker
     }
 
     /// <summary>检查更新。调用方负责把结果转成界面文字。</summary>
-    public static async Task<UpdateResult> CheckAsync(CancellationToken ct = default)
+    /// <param name="apiUrlOverride">仅供自检/诊断把请求指向本地桩；正常调用传 null。</param>
+    public static Task<UpdateResult> CheckAsync(string? apiUrlOverride = null, CancellationToken ct = default)
     {
-        if (!AppLinks.RepoReady) return UpdateResult.NotConfigured();
+        // 仓库地址没填（未开源）时一个字节都不发出去
+        if (!AppLinks.RepoReady) return Task.FromResult(UpdateResult.NotConfigured());
+        return CheckCoreAsync(apiUrlOverride ?? AppLinks.LatestReleaseApi, CurrentVersion(), Timeout, ct);
+    }
 
+    /// <summary>
+    /// 检查更新的实际实现（参数化以便自检：可换成本地回环地址 / 指定当前版本 / 缩短超时）。
+    /// 正常调用一律走 <see cref="CheckAsync"/>，不要在外面直接传地址。
+    /// </summary>
+    public static async Task<UpdateResult> CheckCoreAsync(
+        string apiUrl, Version? current, TimeSpan timeout, CancellationToken ct = default)
+    {
         try
         {
-            using var http = new HttpClient { Timeout = Timeout };
-            using var req = new HttpRequestMessage(HttpMethod.Get, AppLinks.LatestReleaseApi);
+            using var http = new HttpClient { Timeout = timeout };
+            using var req = new HttpRequestMessage(HttpMethod.Get, apiUrl);
             req.Headers.UserAgent.ParseAdd("Yisun-UpdateChecker");   // GitHub API 必须带 UA
             req.Headers.Accept.ParseAdd("application/vnd.github+json");
 
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(Timeout);
+            cts.CancelAfter(timeout);
 
             using var resp = await http.SendAsync(req, cts.Token).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
@@ -81,7 +92,6 @@ public static class UpdateChecker
             var latest = ParseTag(tag);
             if (latest is null) return new UpdateResult(UpdateStatus.Failed, null, tag, "版本号无法解析");
 
-            var current = CurrentVersion();
             if (current is null) return new UpdateResult(UpdateStatus.Failed, null, tag, "当前版本未知");
 
             return Compare(latest, current) > 0

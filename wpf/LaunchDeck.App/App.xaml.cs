@@ -116,6 +116,13 @@ public partial class App : Application
     public static bool V204Test { get; private set; }
     /// <summary>v2.4.0 自检：改名后旧数据迁移（--migratetest，全在 %TEMP% 里跑）</summary>
     public static bool MigrateTest { get; private set; }
+
+    /// <summary>v2.5.1 自检：检查更新的三条路径（已最新 / 有新版本 / 超时）</summary>
+    public static bool UpdateTest { get; private set; }
+
+    /// <summary>诊断：--updateurl=&lt;url&gt; 把「检查更新」指向本地桩，用来验收「有新版本」的界面态。
+    /// 仅 Debug 编译会赋值，发布版恒为 null。</summary>
+    public static string? UpdateApiOverride { get; private set; }
     /// <summary>v1.8：长按/展开动效/拖拽让位自检</summary>
     public static bool UxTest { get; private set; }
     /// <summary>v1.8：边缘翻页诊断</summary>
@@ -159,6 +166,7 @@ public partial class App : Application
     {
         "--bgtest", "--fonttest", "--v204test", "--uxtest", "--edgetest", "--layouttest",
         "--migratetest",
+        "--updatetest",
         "--menutest", "--fpstest", "--pagetest", "--zonetest", "--fliptest", "--searchperf",
         "--droptest", "--mergetest", "--dragtest", "--wheeltest", "--wiggle", "--probe",
         "--combotest",
@@ -166,7 +174,9 @@ public partial class App : Application
     };
 
     private static bool IsSelfTestArg(string a) =>
-        SelfTestArgs.Any(f => a.Equals(f, StringComparison.OrdinalIgnoreCase));
+        SelfTestArgs.Any(f => a.Equals(f, StringComparison.OrdinalIgnoreCase))
+        // 带值的诊断开关（--updateurl=...）也要走独立互斥名，否则会被正在运行的正式实例吃掉
+        || a.StartsWith("--updateurl=", StringComparison.OrdinalIgnoreCase);
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -239,6 +249,16 @@ public partial class App : Application
         if (MigrateTest)
         {
             RunMigrateTest();
+            Shutdown();
+            return;
+        }
+
+        // v2.5.1：检查更新自检（本地桩 + 一次真实请求）。
+        // 必须丢到线程池跑：本方法在 UI 线程同步等待，若在 UI 线程起 await，
+        // 续体会往已被阻塞的 Dispatcher 排队 → 自检永远不返回、也写不出日志。
+        if (UpdateTest)
+        {
+            Task.Run(RunUpdateTestAsync).GetAwaiter().GetResult();
             Shutdown();
             return;
         }
@@ -377,6 +397,8 @@ public partial class App : Application
         MergeTest = Has("--mergetest");
         V204Test = Has("--v204test");
         MigrateTest = Has("--migratetest");
+        UpdateTest = Has("--updatetest");
+        UpdateApiOverride = Value("--updateurl=");
         UxTest = Has("--uxtest");
         EdgeTest = Has("--edgetest");
         LayoutTest = Has("--layouttest");

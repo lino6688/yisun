@@ -272,7 +272,7 @@ public partial class SettingsWindow : Window
         UpdateStatusText.Text = "正在向 GitHub 查询最新版本（10 秒超时）…";
         try
         {
-            var r = await UpdateChecker.CheckAsync();
+            var r = await UpdateChecker.CheckAsync(App.UpdateApiOverride);
             switch (r.Status)
             {
                 case UpdateStatus.Newer:
