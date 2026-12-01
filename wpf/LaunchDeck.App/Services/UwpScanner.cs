@@ -53,7 +53,8 @@ public static class UwpScanner
                     {
                         Name = name,
                         Kind = "uwp",
-                        Target = aumid
+                        Target = aumid,
+                        Source = ScanSources.InstalledLabel
                     });
                 }
                 catch

@@ -37,7 +37,7 @@ public partial class App : Application
     public static string BackgroundMode { get; private set; } = "transparent";
 
     /// <summary>v2.0：背景材质来源
-    /// wallpaper（壁纸原图自模糊，v2.0.2 起为新默认）/ snapshot（抓屏自模糊）/ system（DWM 亚克力）</summary>
+    /// snapshot（唤起前抓屏自模糊，v2.6.1 起为固定档）/ wallpaper（壁纸原图自模糊）/ system（DWM 亚克力）</summary>
     public static string BackdropSource
     {
         get
@@ -90,6 +90,8 @@ public partial class App : Application
     public static bool ComboTest { get; private set; }
     /// <summary>诊断开关：--settingspage=&lt;0-6&gt; 打开设置后直接切到该页签（截图验证用）</summary>
     public static int SettingsPage { get; private set; } = -1;
+    /// <summary>诊断开关：--settingsact=&lt;restoreone&gt; 打开设置后触发一次真实控件动作（无鼠标验收用）</summary>
+    public static string? SettingsAct { get; private set; }
     /// <summary>诊断开关：--restore=&lt;目标子串&gt; 从隐藏表恢复匹配项并差量扫描</summary>
     public static string? RestoreTestName { get; private set; }
     /// <summary>诊断开关：--probe 命中测试可疑细线坐标</summary>
@@ -119,6 +121,8 @@ public partial class App : Application
 
     /// <summary>v2.5.1 自检：检查更新的三条路径（已最新 / 有新版本 / 超时）</summary>
     public static bool UpdateTest { get; private set; }
+    /// <summary>v2.6.0 自检：布局上限矩阵 / 设置项迁移 / 应用来源开关 / 隐藏列表来源映射</summary>
+    public static bool V260Test { get; private set; }
 
     /// <summary>诊断：--updateurl=&lt;url&gt; 把「检查更新」指向本地桩，用来验收「有新版本」的界面态。
     /// 仅 Debug 编译会赋值，发布版恒为 null。</summary>
@@ -167,6 +171,7 @@ public partial class App : Application
         "--bgtest", "--fonttest", "--v204test", "--uxtest", "--edgetest", "--layouttest",
         "--migratetest",
         "--updatetest",
+        "--v260test",
         "--menutest", "--fpstest", "--pagetest", "--zonetest", "--fliptest", "--searchperf",
         "--droptest", "--mergetest", "--dragtest", "--wheeltest", "--wiggle", "--probe",
         "--combotest",
@@ -176,7 +181,9 @@ public partial class App : Application
     private static bool IsSelfTestArg(string a) =>
         SelfTestArgs.Any(f => a.Equals(f, StringComparison.OrdinalIgnoreCase))
         // 带值的诊断开关（--updateurl=...）也要走独立互斥名，否则会被正在运行的正式实例吃掉
-        || a.StartsWith("--updateurl=", StringComparison.OrdinalIgnoreCase);
+        || a.StartsWith("--updateurl=", StringComparison.OrdinalIgnoreCase)
+        || a.StartsWith("--settingspage=", StringComparison.OrdinalIgnoreCase)
+        || a.StartsWith("--settingsact=", StringComparison.OrdinalIgnoreCase);
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -263,6 +270,16 @@ public partial class App : Application
             return;
         }
 
+#if DEBUG
+        // v2.6.0：布局上限 / 设置迁移 / 来源开关自检（纯逻辑，不建窗口）
+        if (V260Test)
+        {
+            RunV260Test();
+            Shutdown();
+            return;
+        }
+#endif
+
         // v2.4.0：改名后首次启动把老数据（布局/文件夹/隐藏表/配置/图标缓存）整目录搬过来。
         // 必须在任何 Store 读取之前执行；互斥量已持有，不会两个实例同时搬。
         var migrateOutcome = AppPaths.Migrate(out var migrateDetail);
@@ -275,16 +292,10 @@ public partial class App : Application
 
         // FR-60：config.json 加载；损坏自动备份重建（EX-07）
         Config = ConfigStore.Load(out var corrupted);
-        // v2.0.2：默认仍是"抓屏自模糊"。
-        // 为什么不是壁纸文件：用户在用 Lively 动态壁纸（Lively.exe），静态壁纸文件与屏幕上
-        // 实际渲染的内容完全是两张图 —— 读文件会得到一张不相干的风景照。抓屏是唯一能看到真实背景的方式。
-        // Rev≥3 = 用户在设置里明确选过，升级不再覆盖。
-        if (!BgTest && Config.BackdropSourceRev < 3)
-        {
-            Config.BackdropSource = "snapshot";
-            Config.BackdropSourceRev = 3;
-            ConfigStore.Save(Config);
-        }
+        // v2.6.0（方案 §3/§5）：删掉的控件对应字段保留不删、静默迁移默认值，
+        // 避免老用户升级后配置错乱（详见 MigrateConfigV260）
+        MigrateConfigV260();
+
         // v1.9.5：文件夹网格边（3 = 九宫格默认 / 2 = 四宫格），非法值回落 3
         FolderGridSide = Config.FolderGridSide == 2 ? 2 : 3;
 
@@ -294,22 +305,9 @@ public partial class App : Application
 
         base.OnStartup(e);
 
-        // BUG-010：Windows 10 无 SystemBackdrop 亚克力 → 强制纯透明档；DWM 合成关闭 → 纯色档
+        // BUG-010：Windows 10 无 SystemBackdrop 亚克力 → 半透明档；DWM 合成关闭 → 纯色档
         // FR-61/EX-61：回退链必须记日志（bg_fallback：期望档/实际档/原因），不弹窗不裸崩
-        var mode = TransparentMode ? "transparent" : NormalizeMode(Config.BackgroundMode);
-        if (mode == "acrylic")
-        {
-            if (Environment.OSVersion.Version.Build < 22000)
-            {
-                mode = "transparent";
-                Log("[bg_fallback] 期望档=acrylic 实际档=transparent 原因=Windows 10 不支持亚克力系统背板（Build < 22000）");
-            }
-            else if (!NativeMethods.IsCompositionEnabled())
-            {
-                mode = "solid";
-                Log("[bg_fallback] 期望档=acrylic 实际档=solid 原因=DWM 合成已关闭（远程会话/省电模式）");
-            }
-        }
+        var mode = TransparentMode ? "transparent" : ResolveBackgroundMode(Config.BackgroundMode);
         BackgroundMode = mode;
 
         _window = new MainWindow { AllowsTransparency = BackgroundMode == "transparent" };
@@ -343,6 +341,21 @@ public partial class App : Application
         }
     }
 
+    /// <summary>
+    /// v2.6.0（方案 v1.0 §3/§5）：设置项减法的配置迁移入口。规则见 ConfigMigration.Apply（纯函数，可自检）。
+    /// 只在确实需要改写时落盘一次；--bgtest 截图自检不写盘，免得污染对照基准。
+    /// </summary>
+    private static void MigrateConfigV260()
+    {
+        var notes = ConfigMigration.Apply(Config);
+        if (notes.Count == 0) return;
+        if (!BgTest) ConfigStore.Save(Config);
+        Log("[迁移] 设置项迁移（v2.6.x）：" + string.Join("；", notes));
+    }
+
+    /// <summary>v2.6.0：模糊强度三档 = 0% / 20% / 45%，老的自定义值取最近档</summary>
+    public static int SnapOverlayAlpha(int pct) => ConfigMigration.SnapOverlayAlpha(pct);
+
     /// <summary>背景档位归一化：未知值按纯透明处理</summary>
     private static string NormalizeMode(string? mode) => mode switch
     {
@@ -351,6 +364,28 @@ public partial class App : Application
         "solidLight" => "solidLight",
         _ => "transparent"
     };
+
+    /// <summary>
+    /// v2.6.0：把用户选择解析成"这台机器上真正能跑的档"。启动与运行时换档共用同一套规则，
+    /// 否则会在 Win10 上出现"启动是半透明、设置里换一次变成亚克力"的割裂。
+    /// 返回的仍是 internal 档位名（transparent 只在 Win10 回退时出现）。
+    /// </summary>
+    public static string ResolveBackgroundMode(string? choice)
+    {
+        var mode = NormalizeMode(choice);
+        if (mode != "acrylic") return mode;
+        if (Environment.OSVersion.Version.Build < 22000)
+        {
+            Log("[bg_fallback] 期望档=acrylic 实际档=transparent 原因=Windows 10 不支持亚克力系统背板（Build < 22000）");
+            return "transparent";
+        }
+        if (!NativeMethods.IsCompositionEnabled())
+        {
+            Log("[bg_fallback] 期望档=acrylic 实际档=solid 原因=DWM 合成已关闭（远程会话/省电模式）");
+            return "solid";
+        }
+        return "acrylic";
+    }
 
     private void ParseArguments(string[] args)
     {
@@ -384,6 +419,7 @@ public partial class App : Application
         {
             SettingsPage = Math.Clamp(spIdx, 0, 6);
         }
+        SettingsAct = Value("--settingsact=");
         RestoreTestName = Value("--restore=");
         ProbeTest = Has("--probe");
         LayerTest = Value("--layers=");
@@ -398,6 +434,7 @@ public partial class App : Application
         V204Test = Has("--v204test");
         MigrateTest = Has("--migratetest");
         UpdateTest = Has("--updatetest");
+        V260Test = Has("--v260test");
         UpdateApiOverride = Value("--updateurl=");
         UxTest = Has("--uxtest");
         EdgeTest = Has("--edgetest");
@@ -553,6 +590,9 @@ public partial class App : Application
             _settings.Activate();
             if (SettingsPage >= 0) _settings.SelectPane(SettingsPage);
             Log($"[设置] 打开设置窗口（热键={_window?.CurrentHotkey}）");
+#if DEBUG
+            RunSettingsAction(_settings);
+#endif
         }
         catch (Exception ex)
         {
@@ -561,14 +601,53 @@ public partial class App : Application
         }
     }
 
+#if DEBUG
+    /// <summary>v2.6.0 诊断：打开设置后按 --settingsact= 触发一次真实控件动作，
+    /// 结果写日志（PASS/FAIL），用来在没有可靠鼠标注入的环境里验证绑定与处理器。</summary>
+    private void RunSettingsAction(SettingsWindow win)
+    {
+        if (string.IsNullOrEmpty(SettingsAct)) return;
+        // 隐藏列表是异步加载的：等 3 秒再动，避免点在空列表上误判
+        var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+        t.Tick += (_, _) =>
+        {
+            t.Stop();
+            try
+            {
+                if (SettingsAct == "restoreone")
+                {
+                    var ok = win.InvokeFirstRowRestore();
+                    Log($"[诊断] settingsact=restoreone → {(ok ? "PASS 已触发首行恢复" : "FAIL 未找到行内按钮")}");
+                }
+            }
+            catch (Exception ex)
+            {
+                Log($"!! [诊断] settingsact 执行失败：{ex.GetType().Name} {ex.Message}");
+            }
+        };
+        t.Start();
+    }
+#endif
+
     /// <summary>
     /// BUG-005：背景档位即时生效 —— AllowsTransparency 无法在窗口句柄创建后修改，
     /// 因此换档时重建窗口（保留托盘/热键/配置），不再要求重启应用。
     /// </summary>
     public void ApplyBackgroundMode(string mode)
     {
-        mode = NormalizeMode(mode);
-        if (string.Equals(BackgroundMode, mode, StringComparison.OrdinalIgnoreCase)) return;
+        // v2.6.0：配置里存"用户的选择"，实际渲染用"这台机器能跑的档"（Win10 → 半透明）
+        var choice = NormalizeMode(mode);
+        var resolved = TransparentMode ? "transparent" : ResolveBackgroundMode(choice);
+        if (string.Equals(BackgroundMode, resolved, StringComparison.OrdinalIgnoreCase))
+        {
+            // 渲染档没变（比如 Win10 上 毛玻璃/半透明 是同一种），但用户选择要记下来
+            if (!string.Equals(Config.BackgroundMode, choice, StringComparison.OrdinalIgnoreCase))
+            {
+                Config.BackgroundMode = choice;
+                if (!ConfigStore.Save(Config)) NotifySaveFailed();
+            }
+            return;
+        }
 
         var settingsWasOpen = _settings is { IsLoaded: true };
         try { _settings?.Close(); } catch { /* ignore */ }
@@ -576,17 +655,17 @@ public partial class App : Application
 
         var old = _window;
         old?.DisposeHotkey();          // 先释放热键，避免新窗口注册失败
-        BackgroundMode = mode;
-        Config.BackgroundMode = mode;
+        BackgroundMode = resolved;
+        Config.BackgroundMode = choice;
         if (!ConfigStore.Save(Config)) NotifySaveFailed();
 
-        _window = new MainWindow { AllowsTransparency = mode == "transparent" };
+        _window = new MainWindow { AllowsTransparency = resolved == "transparent" };
         _window.ShowGrid();
         _ = _window.ScanAsync();
 
         old?.Close();
         if (_tray is not null) _tray.Text = $"{AppPaths.DisplayName}　·　{_window.CurrentHotkey}";
-        Log($"[设置] 背景档位切换 → {mode}（窗口已重建，配置保留）");
+        Log($"[设置] 背景档位切换 → 选择 {choice} / 实际 {resolved}（窗口已重建，配置保留）");
 
         // 换档要重建窗口，设置窗会一起关掉；用户本来就在改设置，改完自动回到设置页
         if (settingsWasOpen) OpenSettings();

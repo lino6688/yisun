@@ -208,6 +208,13 @@
 
                     <Border Style="{StaticResource Card}">
                         <StackPanel>
+                            <!-- v2.6.0（方案 §1.3）：实况条 —— 显示主网格"真正生效"的列/行/图标，
+                                 不是滑杆设定值。两者不一致时在后面直接标注原因。 -->
+                            <Border Background="#14FFFFFF" CornerRadius="8" Padding="12,8" Margin="0,12,0,0">
+                                <TextBlock x:Name="LiveLayoutText" Foreground="{StaticResource TxtSecondary}"
+                                           FontSize="12" TextWrapping="Wrap" LineHeight="18" />
+                            </Border>
+
                             <Grid Style="{StaticResource Row}">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
@@ -215,7 +222,8 @@
                                 </Grid.ColumnDefinitions>
                                 <StackPanel>
                                     <TextBlock Text="自动适配" Style="{StaticResource RowTitle}" />
-                                    <TextBlock Text="按屏幕分辨率自动决定行列数与图标大小。" Style="{StaticResource RowDesc}" />
+                                    <TextBlock Text="开着＝软件按屏幕自己算；关着＝用下面三个滑块。想微调就先关掉它。"
+                                               Style="{StaticResource RowDesc}" />
                                 </StackPanel>
                                 <ToggleButton x:Name="AutoGridCheck" Grid.Column="1" Style="{StaticResource Switch}"
                                               Click="AutoGridCheck_Click" />
@@ -266,8 +274,9 @@
                                                    TextAlignment="Right" />
                                     </StackPanel>
                                 </Grid>
-                                <TextBlock Text="拖动滑杆 160ms 后生效（拖动过程只更新数字）；列 4-16 / 行 3-7 / 图标 88-128，与布局公式对齐，不会出现设了画不出的值。图标超过列宽 56% 时会自动降一档：图标两侧要留出空白，拖拽时「落到图标上」和「落到它旁边」才分得清。"
-                                           Style="{StaticResource RowDesc}" Margin="0,0,0,10" />
+                                <!-- v2.6.0：上限随屏幕重算，文案里写实际数字，避免"设了画不出" -->
+                                <TextBlock x:Name="GridLimitNote" Style="{StaticResource RowDesc}"
+                                           Margin="0,0,0,10" />
                             </StackPanel>
                         </StackPanel>
                     </Border>
@@ -299,15 +308,13 @@
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
                                 <StackPanel>
-                                    <TextBlock Text="背景档位" Style="{StaticResource RowTitle}" />
+                                    <TextBlock Text="背景样式" Style="{StaticResource RowTitle}" />
                                     <TextBlock x:Name="BackgroundNote" Style="{StaticResource RowDesc}" />
                                 </StackPanel>
                                 <ComboBox x:Name="BackgroundBox" Grid.Column="1" Style="{StaticResource Combo}"
                                           Width="210" SelectionChanged="OnSettingChanged">
-                                    <ComboBoxItem Content="真透明（叠加壁纸）" Tag="transparent" />
-                                    <ComboBoxItem x:Name="AcrylicItem" Content="亚克力毛玻璃（推荐）" Tag="acrylic" />
-                                    <ComboBoxItem Content="纯色深色" Tag="solid" />
-                                    <ComboBoxItem Content="纯色浅色" Tag="solidLight" />
+                                    <ComboBoxItem x:Name="AcrylicItem" Content="毛玻璃（推荐）" Tag="acrylic" />
+                                    <ComboBoxItem Content="纯色" Tag="solid" />
                                 </ComboBox>
                             </Grid>
 
@@ -319,37 +326,16 @@
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
                                 <StackPanel>
-                                    <TextBlock Text="模糊材质来源" Style="{StaticResource RowTitle}" />
-                                    <TextBlock Text="仅亚克力档有效。壁纸档直接读系统壁纸并自行模糊（有缓存，唤起几乎零开销），背景里不会出现桌面图标和窗口残影；快照档抓取整张桌面，桌面图标会变成浅色斑块；系统亚克力几乎不额外开销，但模糊半径固定、带噪点，只能压得更黑。"
+                                    <TextBlock Text="背景模糊强度" Style="{StaticResource RowTitle}" />
+                                    <TextBlock Text="调大背景更糊、图标和文字更清楚；选「关闭」就是完全透明，直接看到唤起前的桌面。"
                                                Style="{StaticResource RowDesc}" />
                                 </StackPanel>
-                                <ComboBox x:Name="BackdropBox" Grid.Column="1" Style="{StaticResource Combo}"
-                                          Width="210" SelectionChanged="OnSettingChanged">
-                                    <ComboBoxItem Content="壁纸模糊（默认）" Tag="wallpaper" />
-                                    <ComboBoxItem Content="桌面快照模糊" Tag="snapshot" />
-                                    <ComboBoxItem Content="系统亚克力" Tag="system" />
+                                <ComboBox x:Name="AlphaBox" Grid.Column="1" Style="{StaticResource Combo}"
+                                          Width="140" SelectionChanged="OnAlphaLevelChanged">
+                                    <ComboBoxItem Content="关闭" Tag="0" />
+                                    <ComboBoxItem Content="默认" Tag="20" />
+                                    <ComboBoxItem Content="增强" Tag="45" />
                                 </ComboBox>
-                            </Grid>
-
-                            <Border Style="{StaticResource RowSep}" />
-
-                            <Grid Style="{StaticResource Row}">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <StackPanel>
-                                    <TextBlock Text="背景遮罩不透明度" Style="{StaticResource RowTitle}" />
-                                    <TextBlock Text="0% 表示不画任何遮罩（纯透明档下就是壁纸原样）。"
-                                               Style="{StaticResource RowDesc}" />
-                                </StackPanel>
-                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Slider x:Name="AlphaSlider" Style="{StaticResource FlatSlider}" Width="150"
-                                            Minimum="0" Maximum="100" Value="0" TickFrequency="10"
-                                            ValueChanged="OnAlphaChanged" />
-                                    <TextBlock x:Name="AlphaValue" Text="0%" Style="{StaticResource RowValue}"
-                                               Width="46" TextAlignment="Right" />
-                                </StackPanel>
                             </Grid>
                         </StackPanel>
                     </Border>
@@ -383,18 +369,66 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <StackPanel>
-                                <TextBlock Text="自动扫描间隔" Style="{StaticResource RowTitle}" />
-                                <TextBlock Text="距上次扫描超过该时长，唤起时在后台做一次差量扫描，新装软件自动出现在末页。"
+                                <TextBlock Text="自动发现新软件" Style="{StaticResource RowTitle}" />
+                                <TextBlock Text="开着时，新装的程序会自动出现在最后一页；卸载的程序也会自己消失。"
                                            Style="{StaticResource RowDesc}" />
                             </StackPanel>
-                            <ComboBox x:Name="RescanBox" Grid.Column="1" Style="{StaticResource Combo}"
-                                      Width="140" SelectionChanged="OnSettingChanged">
-                                <ComboBoxItem Content="15 分钟" Tag="15" />
-                                <ComboBoxItem Content="30 分钟" Tag="30" />
-                                <ComboBoxItem Content="60 分钟" Tag="60" />
-                                <ComboBoxItem Content="120 分钟" Tag="120" />
-                            </ComboBox>
+                            <ToggleButton x:Name="AutoRefreshCheck" Grid.Column="1" Style="{StaticResource Switch}"
+                                          Click="AutoRefreshCheck_Click" />
                         </Grid>
+                    </Border>
+
+                    <!-- v2.6.0（方案 §4）：语义化来源开关，不暴露任何物理路径 -->
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <Grid Style="{StaticResource Row}">
+                                <TextBlock Text="应用来源" Style="{StaticResource RowTitle}" />
+                            </Grid>
+
+                            <Grid Style="{StaticResource Row}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="开始菜单" Style="{StaticResource RowTitle}" FontSize="13"
+                                           VerticalAlignment="Center" />
+                                <ToggleButton x:Name="SourceStartMenuCheck" Grid.Column="1"
+                                              Style="{StaticResource Switch}" Click="SourceCheck_Click" />
+                                <TextBlock Grid.Column="2" Text="桌面快捷方式" Style="{StaticResource RowTitle}"
+                                           FontSize="13" VerticalAlignment="Center" Margin="18,0,0,0" />
+                                <ToggleButton x:Name="SourceDesktopCheck" Grid.Column="3"
+                                              Style="{StaticResource Switch}" Click="SourceCheck_Click" />
+                            </Grid>
+
+                            <Grid Style="{StaticResource Row}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="公共开始菜单" Style="{StaticResource RowTitle}" FontSize="13"
+                                           VerticalAlignment="Center" />
+                                <ToggleButton x:Name="SourceCommonCheck" Grid.Column="1"
+                                              Style="{StaticResource Switch}" Click="SourceCheck_Click" />
+                                <TextBlock Grid.Column="2" Text="已安装应用" Style="{StaticResource RowTitle}"
+                                           FontSize="13" VerticalAlignment="Center" Margin="18,0,0,0" />
+                                <ToggleButton x:Name="SourceUwpCheck" Grid.Column="3"
+                                              Style="{StaticResource Switch}" Click="SourceCheck_Click" />
+                            </Grid>
+
+                            <Border Style="{StaticResource RowSep}" />
+
+                            <StackPanel Orientation="Horizontal" Margin="0,10,0,2">
+                                <TextBlock x:Name="SourceHint" Style="{StaticResource RowDesc}" VerticalAlignment="Center"
+                                           Text="关掉某类来源后，从这里进来的图标会消失；新装软件来自「已安装应用」，别轻易关。" />
+                                <Button x:Name="SourceResetBtn" Content="恢复默认" Style="{StaticResource LinkBtn}"
+                                        Margin="10,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"
+                                        Click="SourceReset_Click" />
+                            </StackPanel>
+                        </StackPanel>
                     </Border>
                 </StackPanel>
             </ScrollViewer>
@@ -416,7 +450,7 @@
                             <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
 
-                        <TextBlock Grid.Row="0" Text="被隐藏的应用不会因扫描复活；选中后点「恢复」回到网格。"
+                        <TextBlock Grid.Row="0" Text="点每行右侧的 − 即可恢复；也可多选后点底部按钮批量恢复。"
                                    Style="{StaticResource RowDesc}" Margin="4,0,0,10" />
 
                         <ListBox x:Name="HiddenList" Grid.Row="1" Background="Transparent" BorderThickness="0"
@@ -425,19 +459,24 @@
                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                             <ListBox.ItemTemplate>
                                 <DataTemplate>
-                                    <Grid>
+                                    <Grid ToolTip="{Binding Target}">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="30" />
                                             <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
                                         <Image Source="{Binding Icon}" Width="24" Height="24"
                                                VerticalAlignment="Center" />
-                                        <StackPanel Grid.Column="1" Margin="8,0,0,0" VerticalAlignment="Center">
+                                        <StackPanel Grid.Column="1" Margin="8,0,8,0" VerticalAlignment="Center">
                                             <TextBlock Text="{Binding Name}" Foreground="{StaticResource TxtPrimary}"
                                                        FontSize="13" TextTrimming="CharacterEllipsis" />
-                                            <TextBlock Text="{Binding Target}" Foreground="#80FFFFFF" FontSize="11"
+                                            <!-- v2.6.0：第二行改成来源标签，完整路径降为悬浮提示 -->
+                                            <TextBlock Text="{Binding Source}" Foreground="#80FFFFFF" FontSize="11"
                                                        TextTrimming="CharacterEllipsis" Margin="0,1,0,0" />
                                         </StackPanel>
+                                        <Button Grid.Column="2" Content="−" Style="{StaticResource RowIconBtn}"
+                                                Tag="{Binding}" Click="RestoreOne_Click"
+                                                ToolTip="恢复这个条目" />
                                     </Grid>
                                 </DataTemplate>
                             </ListBox.ItemTemplate>

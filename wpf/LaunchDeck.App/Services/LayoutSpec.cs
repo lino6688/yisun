@@ -103,14 +103,25 @@ public static class LayoutSpec
     }
 
     /// <summary>手动档覆盖 cols/rows/icon 后重算几何：列宽永远由 W/(cols+1) 给出，不接受外部赋值。
-    /// 行距 = 图标 + 该档标签占用；仅当行距过大放不下 band 时压到 bandH/rows
-    /// （§07"手动图标过大时撑开行距，不裁图标"——只收不张，多余高度留给上下留白而不是摊进行距）。</summary>
+    ///
+    /// v2.6.2（方案《行距不一致修复》§2.3）：**行距只由「行数 + 可用区高度」决定**，
+    /// 对所有模式同一套公式 —— 同一组「列×行×图标」必得同一套几何，
+    /// 自动/手动只决定这组数怎么来的，不决定怎么画。
+    ///
+    /// 旧实现是两条路：自动档行距 = 图标 + 标签占用（多余高度上下留白），
+    /// 手动档另有一段特例把行距摊到 bandH/rows（Air 清零）。于是 1440×960 上
+    /// 「7 列 × 4 行 × 96px」自动档行距 134、手动档 194 —— 同样的数字看着一紧一松。
+    ///
+    /// 现在统一铺满：PitchY = bandH / rows，Air 恒为 0。不做 max(base, bandH/rows) 兜底，
+    /// 因为行数偏多时（如 1440×960 的 6 行 + 96 图标）base 134 > bandH/rows 129.7，
+    /// 取 max 会让 6 行总高 804 超出 band 778，直接压到页码点上；铺满只会把行距压 4px，
+    /// 吃掉的是标签下方那 5px 呼吸，不碰字形。
+    /// </summary>
     public static void ApplyGeometry(Result r, double w, double bandH)
     {
         r.CellW = w / (r.Cols + 1);
         r.MarginX = r.CellW / 2;
-        r.PitchY = r.Icon + LabelAllowanceFor(r.Icon);
-        if (r.Rows * r.PitchY > bandH) r.PitchY = bandH / r.Rows;
-        r.Air = Math.Max(0, (bandH - r.Rows * r.PitchY) / 2);
+        r.PitchY = bandH / r.Rows;                 // 行距铺满可用区：开/关一致
+        r.Air = Math.Max(0, (bandH - r.Rows * r.PitchY) / 2);   // 铺满后恒为 0，保留字段以兼容调用方
     }
 }

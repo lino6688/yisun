@@ -21,23 +21,31 @@ Windows 全屏网格启动器：热键唤起、多页翻页、拖拽排序、文
 |---|---|
 | ![](docs/screenshots/folder-open.png) | ![](docs/screenshots/folder-2rows.png) |
 
-设置窗口（v2.5.0 改版：卡片行 + Toggle 开关，深色标题栏）：
+设置窗口（卡片行 + Toggle 开关，深色标题栏）：
 
 | 通用 | 外观 |
 |---|---|
 | ![](docs/screenshots/settings-general.png) | ![](docs/screenshots/settings-appearance.png) |
-| **赞助** | **关于** |
-| ![](docs/screenshots/settings-sponsor.png) | ![](docs/screenshots/settings-about.png) |
+| **行为** | **赞助** |
+| ![](docs/screenshots/settings-behavior.png) | ![](docs/screenshots/settings-sponsor.png) |
+| **关于** | **隐藏列表一键恢复** |
+| ![](docs/screenshots/settings-about.png) | ![](docs/screenshots/v260-restore-one.png) |
+
+自动适配开 / 关，同值同排布（v2.6.2）：
+
+| 自动适配 | 手动钉行列 |
+|---|---|
+| ![](docs/screenshots/v262-auto.png) | ![](docs/screenshots/v262-manual.png) |
 
 ## 功能
 
 - **热键唤起**：一键铺满全屏，Esc 或点空白收起，不打断当前工作
-- **多页网格**：按列数自适应排布，滚轮 / 边缘翻页，末尾空页自动回收
+- **多页网格**：按列数自适应排布，滚轮 / 边缘翻页，末尾空页自动回收；行列滑杆按屏幕自动设上限，设置页实况条显示当前屏幕实际生效的行列与图标尺寸，说了就能做到
 - **拖拽整理**：拖到格位松手排序、拖到图块上合并成文件夹、拖到屏幕边缘翻页
-- **文件夹**：拖拽合并且有「充能」进度反馈；展开后是真毛玻璃卡片（透出背后壁纸），主网格整体淡出
+- **文件夹**：拖拽合并有「充能」进度反馈；展开后是真毛玻璃卡片（透出背后壁纸），主网格整体淡出
 - **搜索**：拼音首字母 / 全拼 / 英文名，输入即筛
-- **背景**：抓屏自模糊 / 壁纸自模糊 / 系统亚克力 / 纯色，支持动态壁纸（Lively）
-- **设置**：卡片式深色界面、改一项立即生效并落盘；关于页可手动检查更新（只在点击时访问 GitHub），赞助页静置收款码、不弹窗
+- **背景**：桌面快照自模糊（锁屏 / 显示器休眠抓屏全黑时自动退回壁纸模糊），模糊强度三档可调（关闭 / 默认 / 增强），支持动态壁纸（Lively）
+- **设置**：卡片式深色界面、改一项立即生效并落盘；应用来源四个开关自由组合、隐藏列表行内一键恢复；关于页可手动检查更新（只在点击时访问 GitHub），赞助页静置收款码、不弹窗
 - **轻**：框架依赖发布约 6 MB，常驻内存低；无后台网络请求、无遥测（检查更新仅在手动点击时访问 GitHub 取版本号）
 
 ## 构建
@@ -54,8 +62,8 @@ dotnet run                # 启动
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\build-release.ps1
-# → dist\Yisun-Portable-v2.4.0.zip
-# → dist\Yisun-Setup-v2.4.0.exe
+# → dist\Yisun-Portable-v2.6.2.zip
+# → dist\Yisun-Setup-v2.6.2.exe
 ```
 
 图标重新生成（改设计才需要）：`python tools/make-icon.py`，输出 `Assets/app.ico`（16/24/32/48/64/128/256 七个尺寸，≤24px 自动切简化版）。

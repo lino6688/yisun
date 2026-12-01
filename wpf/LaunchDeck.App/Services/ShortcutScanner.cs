@@ -16,28 +16,39 @@ public sealed class ScanResult
 /// <summary>开始菜单（系统级 + 用户级）+ 桌面 .lnk 扫描，按目标 exe 路径去重</summary>
 public static class ShortcutScanner
 {
-    public static ScanResult ScanDetailed()
+    /// <summary>v2.6.0：按「应用来源」开关挑目录，并给每条结果打来源标签（隐藏列表第二行用）</summary>
+    public static ScanResult ScanDetailed(ScanSources? sources = null)
     {
+        var on = sources ?? new ScanSources();
         var result = new ScanResult();
 
-        var roots = new List<string>();
-        var programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonStartMenu);
-        if (Directory.Exists(programData)) roots.Add(programData);
-        else result.FailedSources.Add(programData);
-
-        var userStartMenu = Environment.GetFolderPath(Environment.SpecialFolder.StartMenu);
-        if (Directory.Exists(userStartMenu)) roots.Add(userStartMenu);
-        else result.FailedSources.Add(userStartMenu);
-
-        var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-        if (Directory.Exists(desktop)) roots.Add(desktop);
-        else result.FailedSources.Add(desktop);
+        var roots = new List<(string Path, string Label, bool Enabled)>
+        {
+            (Environment.GetFolderPath(Environment.SpecialFolder.CommonStartMenu),
+                ScanSources.CommonStartMenuLabel, on.CommonStartMenu),
+            (Environment.GetFolderPath(Environment.SpecialFolder.StartMenu),
+                ScanSources.StartMenuLabel, on.StartMenu),
+            (Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+                ScanSources.DesktopLabel, on.Desktop),
+            // 公共桌面：语义上也是"桌面快捷方式"，合并成一类开关（方案只给 4 个开关）
+            (Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory),
+                ScanSources.DesktopLabel, on.Desktop)
+        };
 
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var root in roots)
+        foreach (var (path, label, enabled) in roots)
         {
-            foreach (var lnk in EnumerateLnkFiles(root, result))
+            if (string.IsNullOrEmpty(path)) continue;
+            // 关掉的来源不进 FailedSources：那是"读不到"，和"用户不想要"是两件事
+            if (!enabled) continue;
+            if (!Directory.Exists(path))
+            {
+                result.FailedSources.Add(path);
+                continue;
+            }
+
+            foreach (var lnk in EnumerateLnkFiles(path, result))
             {
                 var target = ResolveLnk(lnk);
                 if (string.IsNullOrEmpty(target)) continue;
@@ -50,7 +61,8 @@ public static class ShortcutScanner
                 {
                     Name = name,
                     Kind = "win32",
-                    Target = target
+                    Target = target,
+                    Source = label
                 });
             }
         }
@@ -58,9 +70,9 @@ public static class ShortcutScanner
         return result;
     }
 
-    public static List<AppEntry> Scan()
+    public static List<AppEntry> Scan(ScanSources? sources = null)
     {
-        return ScanDetailed().Entries;
+        return ScanDetailed(sources).Entries;
     }
 
     private static IEnumerable<string> EnumerateLnkFiles(string dir, ScanResult result)

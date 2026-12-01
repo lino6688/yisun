@@ -19,6 +19,9 @@ public partial class SettingsWindow : Window
     private readonly MainWindow _main;
     private bool _loading = true;      // 初始化赋值阶段不触发保存
     private bool _switchingBackground; // 换档会重建主窗口并关闭本窗，避免重入
+    private bool _applyingLimits;      // v2.6.0：改滑杆上限会引起值钳制，不能当成用户拖动
+    /// <summary>v2.6.0：加载时把越界的老配置收口到当前屏幕上限，只提示一次</summary>
+    private string? _clampNote;
     private System.Windows.Threading.DispatcherTimer? _toastTimer;
     /// <summary>检查更新发现的新版本（非空时「检查更新」按钮变成「前往下载」）</summary>
     private string? _pendingTag;
@@ -34,6 +37,10 @@ public partial class SettingsWindow : Window
         Top = wa.Top + Math.Max(24, (wa.Height - Height) / 3);
         Loaded += (_, _) => LoadFromConfig();
         Loaded += (_, _) => _ = ReloadHiddenListAsync();
+        Loaded += (_, _) => ShowClampNoteOnce();
+        // v2.6.0：主网格重排后实况条立刻刷新（列/行/图标是真实生效值）
+        _main.LayoutChanged += OnMainLayoutChanged;
+        Closed += (_, _) => _main.LayoutChanged -= OnMainLayoutChanged;
         SourceInitialized += (_, _) => ApplyDarkTitleBar();
         // 个别系统首次 NC 绘制会把深色标志冲掉，窗口真出来后再补一次
         ContentRendered += (_, _) => ApplyDarkTitleBar();
@@ -42,6 +49,21 @@ public partial class SettingsWindow : Window
         {
             if (App.ComboTest && NavList.SelectedIndex == 0) HotkeyBox.IsDropDownOpen = true;
         };
+    }
+
+    private void OnMainLayoutChanged()
+    {
+        UpdateLiveLayout();
+        // 屏幕/DPI 变化会让上限跟着变（V3），但用户正在拖滑杆时不要动它
+        if (!ColsSlider.IsMouseCaptureWithin) ApplySliderLimits();
+    }
+
+    /// <summary>老配置越界（如 16 列）收口后的提示：只弹一次，值已落盘</summary>
+    private void ShowClampNoteOnce()
+    {
+        if (_clampNote is null) return;
+        ShowToast(_clampNote, 3600);
+        _clampNote = null;
     }
 
     [System.Runtime.InteropServices.DllImport("dwmapi.dll", PreserveSig = true)]
@@ -99,27 +121,25 @@ public partial class SettingsWindow : Window
 
         SelectByTag(HotkeyBox, cfg.Hotkey);
         LoadGridSliders(cfg);
+        UpdateLiveLayout();
         SelectByTag(HotCornerPosBox, cfg.HotCornerPosition);
         SelectByTag(FolderGridBox, cfg.FolderGridSide == 2 ? "2" : "3");
-        SelectByTag(RescanBox, cfg.RescanIntervalMin.ToString());
+        SelectByTag(AlphaBox, App.SnapOverlayAlpha(cfg.OverlayAlpha).ToString());
+        AutoRefreshCheck.IsChecked = cfg.AutoRefresh;
 
-        // BUG-010：Windows 10 没有 DWM SystemBackdrop，亚克力档置灰并说明
-        if (!IsWindows11)
-        {
-            AcrylicItem.IsEnabled = false;
-            AcrylicItem.ToolTip = "亚克力背板需要 Windows 11（Build 22000 及以上）";
-            if (string.Equals(cfg.BackgroundMode, "acrylic", StringComparison.OrdinalIgnoreCase))
-            {
-                cfg.BackgroundMode = "transparent";
-                ConfigStore.Save(cfg);
-            }
-        }
-        SelectByTag(BackgroundBox, cfg.BackgroundMode);
+        SourceStartMenuCheck.IsChecked = cfg.SourceStartMenu;
+        SourceCommonCheck.IsChecked = cfg.SourceCommonStartMenu;
+        SourceDesktopCheck.IsChecked = cfg.SourceDesktop;
+        SourceUwpCheck.IsChecked = cfg.SourceUwp;
+        UpdateSourceHint();
+
+        // v2.6.0：背景只剩两档；Win10 没有系统亚克力，但不再禁止选择 ——
+        // 运行时会自动降级为半透明壁纸（App.ResolveBackgroundMode），比"置灰一个档位"更好懂。
+        var mode = string.Equals(cfg.BackgroundMode, "solid", StringComparison.OrdinalIgnoreCase)
+            ? "solid" : "acrylic";
+        SelectByTag(BackgroundBox, mode);
         UpdateBackgroundNote();
-        SelectByTag(BackdropBox, App.BackdropSource);
 
-        AlphaSlider.Value = Math.Clamp(cfg.OverlayAlpha, 0, 100);
-        AlphaValue.Text = (int)AlphaSlider.Value + "%";
         AutoStartCheck.IsChecked = cfg.AutoStart;
         HotCornerCheck.IsChecked = cfg.HotCornerEnabled;
         HotCornerPosBox.IsEnabled = cfg.HotCornerEnabled;
@@ -147,18 +167,17 @@ public partial class SettingsWindow : Window
         _loading = false;
     }
 
+    /// <summary>v2.6.0（方案 §3.1）：背景只剩「毛玻璃 / 纯色」两档，
+    /// 模糊材质来源整项删除；v2.6.1 起固定为「桌面快照」（抓屏自模糊）。</summary>
     private void UpdateBackgroundNote()
     {
-        var mode = (BackgroundBox.SelectedItem as ComboBoxItem)?.Tag as string ?? "transparent";
+        var mode = (BackgroundBox.SelectedItem as ComboBoxItem)?.Tag as string ?? "acrylic";
         BackgroundNote.Text = mode switch
         {
-            "acrylic" => IsWindows11
-                ? "使用 Windows 11 系统背板（GPU 合成，动效帧率可跑满刷新率）；模糊程度由系统控制。切换后会重建一次窗口。"
-                : "当前系统不支持亚克力，请选择其它档位。",
-            "solid" => "纯色背景 #141A20，不显示壁纸；标题与图标保持浅色。",
-            "solidLight" => "纯色浅背景 #EEF1F4，文字自动切为深色，适合亮色桌面。",
-            // FR-61：真透明降为 opt-in，标注软件渲染的帧率上限
-            _ => "软件渲染（分层窗口），动效帧率上限约 40fps，推荐使用毛玻璃档；遮罩不透明度可单独调节。"
+            "solid" => "纯色背景 #141A20，不显示桌面；标题与图标保持浅色。",
+            _ => IsWindows11
+                ? "唤起时抓一张当前桌面、模糊后压一层深色，图标与文字始终清楚；模糊强度在下面单独调。切换后会重建一次窗口。"
+                : "当前系统（Windows 10）没有系统亚克力，会用模糊桌面代替，观感基本一致。切换后会重建一次窗口。"
         };
     }
 
@@ -400,10 +419,12 @@ public partial class SettingsWindow : Window
         {
             // BUG-005：换档需要重建窗口（AllowsTransparency 不能热改），由 App 统一处理并回开设置页
             if (_switchingBackground) return;
-            var mode = (BackgroundBox.SelectedItem as ComboBoxItem)?.Tag as string ?? "transparent";
+            var mode = (BackgroundBox.SelectedItem as ComboBoxItem)?.Tag as string ?? "acrylic";
             UpdateBackgroundNote();
             _switchingBackground = true;
             (System.Windows.Application.Current as App)?.ApplyBackgroundMode(mode);
+            // 渲染档没变（Win10 上两档同一种实现）时 App 不会重建窗口，本窗还开着 → 解除重入锁
+            if (IsLoaded) _switchingBackground = false;
             return;
         }
         else if (ReferenceEquals(sender, FolderGridBox))
@@ -412,39 +433,165 @@ public partial class SettingsWindow : Window
             var tag = (FolderGridBox.SelectedItem as ComboBoxItem)?.Tag as string;
             cfg.FolderGridSide = string.Equals(tag, "2", StringComparison.Ordinal) ? 2 : 3;
         }
-        else if (ReferenceEquals(sender, BackdropBox))
-        {
-            // v2.0.2：壁纸原图 / 桌面快照 / 系统亚克力
-            var tag = (BackdropBox.SelectedItem as ComboBoxItem)?.Tag as string;
-            cfg.BackdropSource = tag is "wallpaper" or "snapshot" ? tag : "system";
-            cfg.BackdropSourceRev = 3;     // 用户明确选过，之后升级不再被默认值覆盖
-            if (tag == "wallpaper") BackdropWallpaper.Invalidate();
-        }
-        else if (ReferenceEquals(sender, RescanBox))
-        {
-            if (int.TryParse((RescanBox.SelectedItem as ComboBoxItem)?.Tag as string, out var min))
-            {
-                cfg.RescanIntervalMin = Math.Clamp(min, 5, 720);
-            }
-        }
 
         SaveAndApply();
         HotkeyEffective.Text = _main.CurrentHotkey;
+    }
+
+    /// <summary>v2.6.0（方案 §3.2）：不透明度滑块 → 三档「关闭 / 默认 / 增强」</summary>
+    private void OnAlphaLevelChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading) return;
+        if (int.TryParse((AlphaBox.SelectedItem as ComboBoxItem)?.Tag as string, out var pct))
+        {
+            App.Config.OverlayAlpha = Math.Clamp(pct, 0, 100);
+        }
+        SaveAndApply();
+    }
+
+    // ---------------- v2.6.0（方案 §4）：应用来源开关 ----------------
+
+    private void AutoRefreshCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        App.Config.AutoRefresh = AutoRefreshCheck.IsChecked == true;
+        SaveAndApply();
+        ShowToast(App.Config.AutoRefresh
+            ? "已开启：新装的程序会自动出现在最后一页。"
+            : "已关闭：新装的程序不会自动出现，重新打开「自动发现」即可补上。");
+    }
+
+    private void SourceCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        var cfg = App.Config;
+        cfg.SourceStartMenu = SourceStartMenuCheck.IsChecked == true;
+        cfg.SourceCommonStartMenu = SourceCommonCheck.IsChecked == true;
+        cfg.SourceDesktop = SourceDesktopCheck.IsChecked == true;
+        cfg.SourceUwp = SourceUwpCheck.IsChecked == true;
+        UpdateSourceHint();
+        SaveAndApply();
+
+        // 用户显式改来源 → 立刻一次差量重扫（不受「自动发现」开关约束）：
+        // 关掉的来源条目会消失，重新打开的会回到网格末尾。
+        _ = _main.DiffScanAsync("应用来源变更");
+        ShowToast("已按新的来源重新扫描。");
+    }
+
+    private void SourceReset_Click(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        var cfg = App.Config;
+        cfg.SourceStartMenu = cfg.SourceCommonStartMenu = cfg.SourceDesktop = cfg.SourceUwp = true;
+        SourceStartMenuCheck.IsChecked = true;
+        SourceCommonCheck.IsChecked = true;
+        SourceDesktopCheck.IsChecked = true;
+        SourceUwpCheck.IsChecked = true;
+        UpdateSourceHint();
+        SaveAndApply();
+        _ = _main.DiffScanAsync("应用来源恢复默认");
+        ShowToast("已恢复默认：四类来源全部参与扫描。");
+    }
+
+    private void UpdateSourceHint()
+    {
+        var off = ScanSources.FromConfig(App.Config).DescribeOff();
+        var anyOff = off.Length > 0;
+        SourceHint.Text = anyOff
+            ? $"已关闭：{off}。从这里进来的图标不会出现在网格里；新装软件来自「已安装应用」，别轻易关。"
+            : "关掉某类来源后，从这里进来的图标会消失；新装软件来自「已安装应用」，别轻易关。";
+        SourceResetBtn.Visibility = anyOff ? Visibility.Visible : Visibility.Collapsed;
     }
 
     // ---------------- 网格布局滑杆（列/行/图标，拖动即生效） ----------------
 
     private System.Windows.Threading.DispatcherTimer? _gridTimer;
 
+    /// <summary>
+    /// v2.6.0（方案 §1.3 + §2 F-2）：
+    /// 滑杆值 = 用户设定值；上限 = 当前屏幕"画得出"的上限；实况条 = 主网格真实生效值。
+    /// 老配置里越界的值（如 16 列 / 96px）在这里收口到合法值并落盘，只提示一次。
+    /// </summary>
     private void LoadGridSliders(AppConfig cfg)
     {
+        var (w, h) = _main.ScreenDip;
+        var maxCols = LayoutLimits.MaxCols(w);
+        var maxRows = LayoutLimits.MaxRows(w, h);
+
         var manual = cfg.Columns > 0 || cfg.Rows > 0 || cfg.IconPx > 0;
         AutoGridCheck.IsChecked = !manual;
-        ColsSlider.Value = cfg.Columns > 0 ? cfg.Columns : Math.Clamp(_main.LayoutColumns, 4, 16);
-        RowsSlider.Value = cfg.Rows > 0 ? cfg.Rows : Math.Clamp(_main.LayoutRows, 3, 7);
-        IconPxSlider.Value = Math.Clamp(cfg.IconPx > 0 ? cfg.IconPx : _main.LayoutIconPx, 88, 128);
+
+        // 0 = 该维度跟随屏幕 → 滑杆显示当前实际值（首次打开也看不出跳变）
+        var wantsCols = cfg.Columns > 0 ? cfg.Columns : _main.LayoutColumns;
+        var wantsRows = cfg.Rows > 0 ? cfg.Rows : _main.LayoutRows;
+        var wantsIcon = cfg.IconPx > 0 ? cfg.IconPx : _main.LayoutIconPx;
+
+        var cols = Math.Clamp(wantsCols, LayoutLimits.MinCols, maxCols);
+        var rows = Math.Clamp(wantsRows, LayoutLimits.MinRows, maxRows);
+        var maxIcon = LayoutLimits.MaxIcon(w, cols, h, rows);
+        var icon = Math.Clamp(wantsIcon / 8 * 8, LayoutLimits.MinIcon, Math.Max(maxIcon, LayoutLimits.MinIcon));
+
+        ColsSlider.Minimum = LayoutLimits.MinCols;
+        ColsSlider.Maximum = maxCols;
+        RowsSlider.Minimum = LayoutLimits.MinRows;
+        RowsSlider.Maximum = maxRows;
+        IconPxSlider.Minimum = LayoutLimits.MinIcon;
+        IconPxSlider.Maximum = Math.Max(maxIcon, LayoutLimits.MinIcon);
+
+        ColsSlider.Value = cols;
+        RowsSlider.Value = rows;
+        IconPxSlider.Value = icon;
+
         UpdateGridLabels();
         GridManualPanel.IsEnabled = manual;
+        ApplySliderLimits();
+
+        // F-3：老配置越界 → 收口 + 落盘 + 提示一次（落盘后下次打开不再提示）
+        if (manual)
+        {
+            var notes = new List<string>(3);
+            if (cfg.Columns > 0 && cfg.Columns != cols) notes.Add($"{cfg.Columns} 列调整为 {cols} 列");
+            if (cfg.Rows > 0 && cfg.Rows != rows) notes.Add($"{cfg.Rows} 行调整为 {rows} 行");
+            if (cfg.IconPx > 0 && cfg.IconPx != icon) notes.Add($"图标 {cfg.IconPx}px 调整为 {icon}px");
+            if (notes.Count > 0)
+            {
+                cfg.Columns = cols;
+                cfg.Rows = rows;
+                cfg.IconPx = icon;
+                ConfigStore.Save(cfg);
+                _clampNote = "旧布局在当前屏幕放不下，已调整：" + string.Join("，", notes) + "。";
+                App.Log($"[设置] 布局越界收口：{string.Join("，", notes)}（屏幕 {w:F0}×{h:F0}）");
+            }
+        }
+    }
+
+    /// <summary>上限随屏幕 / 列数 / 行数重算；Max 变小会把 Value 自动夹住（改上限期间不算用户操作）</summary>
+    private void ApplySliderLimits()
+    {
+        var (w, h) = _main.ScreenDip;
+        var maxCols = LayoutLimits.MaxCols(w);
+        var maxRows = LayoutLimits.MaxRows(w, h);
+        var cols = (int)Math.Round(ColsSlider.Value);
+        var rows = (int)Math.Round(RowsSlider.Value);
+        // v2.6.2：图标上限也看行高 —— 行距铺满 band 后，大图标 + 多行会把标签压到下一行图标上
+        var maxIcon = Math.Max(LayoutLimits.MaxIcon(w, Math.Clamp(cols, LayoutLimits.MinCols, maxCols), h, rows),
+            LayoutLimits.MinIcon);
+
+        _applyingLimits = true;
+        try
+        {
+            ColsSlider.Maximum = maxCols;
+            RowsSlider.Maximum = maxRows;
+            IconPxSlider.Maximum = maxIcon;
+        }
+        finally
+        {
+            _applyingLimits = false;
+        }
+
+        GridLimitNote.Text = $"拖滑杆 160ms 后生效（拖动过程只更新数字）。当前屏幕最多 {maxCols} 列 × {maxRows} 行、"
+            + $"图标 {maxIcon}px（行数越多，图标上限越低）—— 滑块能停的位置，主网格都画得出来。"
+            + "图标超过列宽 56% 会自动降一档：图标两侧要留出空白，拖拽时「落到图标上」和「落到它旁边」才分得清。";
     }
 
     private void UpdateGridLabels()
@@ -454,10 +601,42 @@ public partial class SettingsWindow : Window
         IconPxValue.Text = ((int)Math.Round(IconPxSlider.Value)) + "px";
     }
 
+    /// <summary>v2.6.0（方案 §1.3）：实况条 —— 只读，显示主网格真正生效的列/行/图标，
+    /// 设定值与生效值不一致时把原因写在后面（无障碍：不靠颜色、不靠弹窗）。</summary>
+    private void UpdateLiveLayout()
+    {
+        if (LiveLayoutText is null) return;
+        var cols = _main.LayoutColumns;
+        var rows = _main.LayoutRows;
+        var icon = _main.LayoutIconPx;
+        if (cols <= 0 || rows <= 0)
+        {
+            LiveLayoutText.Text = "当前屏幕实际生效：正在按屏幕计算…";
+            return;
+        }
+
+        var cfg = App.Config;
+        var manual = cfg.Columns > 0 || cfg.Rows > 0 || cfg.IconPx > 0;
+        var sb = new StringBuilder();
+        sb.Append($"当前屏幕实际生效：{cols} 列 × {rows} 行，图标 {icon}px");
+        sb.Append(manual ? "（手动）" : "（自动适配）");
+
+        var diffs = new List<string>(3);
+        if (cfg.Columns > 0 && cfg.Columns != cols) diffs.Add($"设定 {cfg.Columns} 列，屏幕放不下，已按 {cols} 列排");
+        if (cfg.Rows > 0 && cfg.Rows != rows) diffs.Add($"设定 {cfg.Rows} 行，屏幕放不下，已按 {rows} 行排");
+        if (cfg.IconPx > 0 && cfg.IconPx != icon) diffs.Add($"设定图标 {cfg.IconPx}px 太密，已降到 {icon}px");
+        if (diffs.Count > 0) sb.Append("｜" + string.Join("；", diffs));
+
+        LiveLayoutText.Text = sb.ToString();
+    }
+
     private void OnGridSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (_loading) return;
+        if (_loading || _applyingLimits) return;
+        // 列数/行数变了 → 图标上限跟着变（列越密、行越多，能放下的图标越小）
+        if (ReferenceEquals(sender, ColsSlider) || ReferenceEquals(sender, RowsSlider)) ApplySliderLimits();
         UpdateGridLabels();
+        UpdateLiveLayout();
         // 滑杆拖动会连续触发：合并成一次重建（规范 v1.2 §07：160ms 防抖，拖动过程只更新数字）
         _gridTimer ??= new System.Windows.Threading.DispatcherTimer
         {
@@ -475,12 +654,18 @@ public partial class SettingsWindow : Window
     private void ApplyGridFromSliders()
     {
         if (_loading) return;
+        var (w, h) = _main.ScreenDip;
         var cfg = App.Config;
-        cfg.Columns = (int)Math.Round(ColsSlider.Value);
-        cfg.Rows = (int)Math.Round(RowsSlider.Value);
-        cfg.IconPx = (int)Math.Round(IconPxSlider.Value / 8) * 8;
+        // 双保险：滑杆上限已经是"画得出"的范围，这里再夹一次（屏幕刚变、上限还没重算时）
+        var cols = Math.Clamp((int)Math.Round(ColsSlider.Value), LayoutLimits.MinCols, LayoutLimits.MaxCols(w));
+        var rows = Math.Clamp((int)Math.Round(RowsSlider.Value), LayoutLimits.MinRows, LayoutLimits.MaxRows(w, h));
+        var icon = LayoutLimits.ClampIcon((int)Math.Round(IconPxSlider.Value / 8) * 8, w, cols, h, rows);
+        cfg.Columns = cols;
+        cfg.Rows = rows;
+        cfg.IconPx = icon;
         ConfigStore.Save(cfg);
         _main.ApplySettings();
+        UpdateLiveLayout();
     }
 
     private void AutoGridCheck_Click(object sender, RoutedEventArgs e)
@@ -497,10 +682,13 @@ public partial class SettingsWindow : Window
         }
         else
         {
-            // 关闭自动时以当前实际布局为起点，用户再拖滑杆微调（钳到新滑杆范围 4-16 / 3-7 / 88-128）
-            ColsSlider.Value = Math.Clamp(_main.LayoutColumns, 4, 16);
-            RowsSlider.Value = Math.Clamp(_main.LayoutRows, 3, 7);
-            IconPxSlider.Value = Math.Clamp(_main.LayoutIconPx, 88, 128);
+            // 关闭自动时以当前实际布局为起点，用户再拖滑杆微调（钳到当前屏幕的上限）
+            var (w, h) = _main.ScreenDip;
+            ColsSlider.Value = Math.Clamp(_main.LayoutColumns, LayoutLimits.MinCols, LayoutLimits.MaxCols(w));
+            RowsSlider.Value = Math.Clamp(_main.LayoutRows, LayoutLimits.MinRows, LayoutLimits.MaxRows(w, h));
+            ApplySliderLimits();
+            IconPxSlider.Value = Math.Clamp(_main.LayoutIconPx, LayoutLimits.MinIcon,
+                Math.Max((int)Math.Round(IconPxSlider.Maximum), LayoutLimits.MinIcon));
             cfg.Columns = (int)Math.Round(ColsSlider.Value);
             cfg.Rows = (int)Math.Round(RowsSlider.Value);
             cfg.IconPx = (int)Math.Round(IconPxSlider.Value / 8) * 8;
@@ -508,15 +696,7 @@ public partial class SettingsWindow : Window
         UpdateGridLabels();
         ConfigStore.Save(cfg);
         _main.ApplySettings();
-    }
-
-    private void OnAlphaChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
-    {
-        if (_loading) return;
-        var pct = (int)Math.Round(e.NewValue);
-        AlphaValue.Text = pct + "%";
-        App.Config.OverlayAlpha = pct;
-        SaveAndApply();
+        UpdateLiveLayout();
     }
 
     private void AutoStartCheck_Click(object sender, RoutedEventArgs e)
@@ -565,17 +745,20 @@ public partial class SettingsWindow : Window
 
     // ---------------- 隐藏列表管理（FR-60 / 9.2 Hidden → Active 仅手动恢复） ----------------
 
-    /// <summary>隐藏列表演示行（BUG-072）：图标 + 可读名称 + 完整目标路径</summary>
+    /// <summary>隐藏列表行（v2.6.0）：图标 + 名称 + 来源标签，完整路径改悬浮提示</summary>
     public sealed class HiddenRow
     {
         public string Target { get; init; } = "";
         public string Name { get; init; } = "";
+        /// <summary>来源标签（开始菜单 / 公共开始菜单 / 桌面快捷方式 / 已安装应用），未知留空</summary>
+        public string Source { get; init; } = "";
         public System.Windows.Media.ImageSource? Icon { get; init; }
     }
 
     private async System.Threading.Tasks.Task ReloadHiddenListAsync()
     {
         var hidden = LayoutStore.LoadHidden().OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+        var sources = LayoutStore.LoadSources();   // v2.6.0：来源标签取自每次扫描留下的映射
         var rows = new List<HiddenRow>(hidden.Count);
         foreach (var target in hidden)
         {
@@ -586,12 +769,53 @@ public partial class SettingsWindow : Window
             {
                 Target = target,
                 Name = string.IsNullOrEmpty(name) ? Path.GetFileNameWithoutExtension(target) : name,
+                Source = sources.TryGetValue(target, out var src) ? src : "",
                 Icon = icon
             });
         }
         HiddenList.ItemsSource = rows;
         HiddenCount.Text = $"共 {hidden.Count} 条隐藏条目";
     }
+
+    /// <summary>v2.6.0（方案 §3.4）：行内 − 一键恢复，不用先选中（对齐 Flare）</summary>
+    private void RestoreOne_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.Tag is not HiddenRow row) return;
+        if (string.IsNullOrEmpty(row.Target)) return;
+
+        var actual = _main.RestoreHiddenTargets(new[] { row.Target });
+        _ = ReloadHiddenListAsync();
+        ShowToast(actual > 0
+            ? $"已恢复「{row.Name}」，差量扫描完成后回到网格。"
+            : "这个条目已在网格中（或已被恢复），无需重复操作。");
+    }
+
+#if DEBUG
+    /// <summary>诊断（--settingsact=restoreone）：找到隐藏列表第一行的 − 按钮并真的点它，
+    /// 用来验证 XAML 绑定（Tag=HiddenRow）+ 处理器 + 刷新列表整条链路，不绕过任何真实代码。</summary>
+    public bool InvokeFirstRowRestore()
+    {
+        var btn = FindDescendant<System.Windows.Controls.Button>(HiddenList,
+            b => b.Content is string s && s == "−" && b.Tag is HiddenRow);
+        if (btn is null) return false;
+        btn.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+        return true;
+    }
+
+    private static T? FindDescendant<T>(System.Windows.DependencyObject root, Func<T, bool> match)
+        where T : System.Windows.DependencyObject
+    {
+        var n = System.Windows.Media.VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < n; i++)
+        {
+            var child = System.Windows.Media.VisualTreeHelper.GetChild(root, i);
+            if (child is T t && match(t)) return t;
+            var deeper = FindDescendant(child, match);
+            if (deeper is not null) return deeper;
+        }
+        return null;
+    }
+#endif
 
     /// <summary>隐藏表存的是目标标识；BUG-028：不再硬编码 C:/D:/E:，任何带根路径的目标都按路径取名</summary>
     private static async System.Threading.Tasks.Task<string> NameFromTargetAsync(string target)

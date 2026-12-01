@@ -16,10 +16,10 @@ public class AppConfig
     public int Rows { get; set; }
     /// <summary>手动图标像素 48-128（0 = 自动；设置页滑杆）</summary>
     public int IconPx { get; set; }
-    /// <summary>背景档位：transparent / acrylic / solid / solidLight（FR-40）。
-    /// FR-61：默认档从"真透明"改为"亚克力"（GPU 合成，动效可跑满刷新率）——
-    /// 仅影响未做过选择的用户（首次默认值）；已有 config.json 里存了 "transparent"，
-    /// 反序列化后原样保留，绝不覆盖用户已保存的选择。</summary>
+    /// <summary>背景档位：acrylic / solid（v2.6.0 起界面只有这两档）。
+    /// transparent / solidLight 仅作历史值与运行时回退（Win10 无系统背板 → transparent），
+    /// 老配置在启动迁移里改写成 acrylic / solid。
+    /// FR-61：默认档从"真透明"改为"亚克力"（GPU 合成，动效可跑满刷新率）。</summary>
     public string BackgroundMode { get; set; } = "acrylic";
     /// <summary>文件夹展开视图的网格边：3 = 九宫格（默认），2 = 四宫格（v1.9.5）</summary>
     public int FolderGridSide { get; set; } = 3;
@@ -29,9 +29,11 @@ public class AppConfig
     public int OverlayAlpha { get; set; }
     /// <summary>背景材质来源（v2.0 对标 Flare T2-B/C）：
     /// system = DWM 系统亚克力（半径小、带噪点，需要重压洗色）；
-    /// snapshot = 唤起前抓一张桌面自己模糊（默认。动态壁纸/覆盖层场景下唯一能看到真实背景的方式）；
-    /// wallpaper = 读壁纸文件自己模糊（只适合静态壁纸，且比抓屏干净：不会有桌面图标残影）。
-    /// 用户实测：要达到"糊得看得出轮廓"必须用可控半径 + 轻暗化，DWM 的半径给不了。</summary>
+    /// snapshot = 唤起前抓一张桌面自己模糊（动态壁纸/覆盖层场景下能看到真实背景）；
+    /// wallpaper = 读壁纸文件自己模糊（有缓存、唤起零开销、不会有桌面图标残影）。
+    /// v2.6.0（方案 §3.1）：界面不再提供选择；v2.6.1 按产品反馈把固定值从 wallpaper 改回
+    /// snapshot —— 抓屏自模糊能看清桌面轮廓，观感更接近 Flare（代价：亮度随画面浮动、略带图标残影）。
+    /// 字段保留不删，老配置静默迁移。</summary>
     public string BackdropSource { get; set; } = "snapshot";
 
     /// <summary>背板来源的用户选择版本。0/1 = 老配置（快照前）→ 迁移到 snapshot；
@@ -39,8 +41,20 @@ public class AppConfig
     public int BackdropSourceRev { get; set; }
     /// <summary>开机自启（HKCU Run）</summary>
     public bool AutoStart { get; set; }
-    /// <summary>差量扫描兜底间隔（分钟，FR-11 唤起兜底阈值）</summary>
+    /// <summary>差量扫描兜底间隔（分钟）。v2.6.0 起界面不再展示，固定 30 分钟；
+    /// 字段保留，供高级用户手改 config.json。</summary>
     public int RescanIntervalMin { get; set; } = 30;
+
+    // ---- v2.6.0（方案 §3.3 / §4） ----
+    /// <summary>自动发现新软件：开着时唤起 / 安装广播 / 定时兜底都做一次差量扫描，
+    /// 新装程序自动出现在末页。关掉则只在用户显式操作（恢复隐藏项、改来源开关）时扫。</summary>
+    public bool AutoRefresh { get; set; } = true;
+
+    // ---- v2.6.0（方案 §4，L-07）：哪些来源参与扫描，默认全开 ----
+    public bool SourceStartMenu { get; set; } = true;
+    public bool SourceCommonStartMenu { get; set; } = true;
+    public bool SourceDesktop { get; set; } = true;
+    public bool SourceUwp { get; set; } = true;
 
     // ---- FR-01 唤起方式（BUG-001） ----
     /// <summary>热角唤起开关（鼠标移到屏幕角落触发；全屏应用前台时静默忽略）</summary>

@@ -22,6 +22,53 @@ public static class LayoutStore
     private static string HiddenPath => Path.Combine(Dir, "hidden.json");
     private static string FoldersPath => Path.Combine(Dir, "folders.json");
     private static string LayoutPath => Path.Combine(Dir, "layout.json");
+    /// <summary>v2.6.0：目标 → 来源标签（隐藏列表第二行显示"开始菜单 / 桌面快捷方式"等）。
+    /// 隐藏条目本身不参与扫描，来源无从现算，只能在每次扫描时留一份映射。</summary>
+    private static string SourcesPath => Path.Combine(Dir, "sources.json");
+
+    /// <summary>读取「目标 → 来源标签」映射（缺失/损坏按空表，界面留空即可）</summary>
+    public static Dictionary<string, string> LoadSources()
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            if (!File.Exists(SourcesPath)) return map;
+            var loaded = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(SourcesPath));
+            if (loaded is null) return map;
+            foreach (var kv in loaded)
+            {
+                if (!string.IsNullOrWhiteSpace(kv.Key) && !string.IsNullOrWhiteSpace(kv.Value))
+                    map[kv.Key] = kv.Value;
+            }
+        }
+        catch
+        {
+            // 损坏不影响功能：隐藏列表来源标签留空
+        }
+        return map;
+    }
+
+    /// <summary>保存来源映射；返回是否成功。列表太长（扫描异常）时只留前 2000 条。</summary>
+    public static bool SaveSources(IDictionary<string, string> map)
+    {
+        try
+        {
+            Directory.CreateDirectory(Dir);
+            var trimmed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var kv in map)
+            {
+                if (trimmed.Count >= 2000) break;
+                if (string.IsNullOrWhiteSpace(kv.Key) || string.IsNullOrWhiteSpace(kv.Value)) continue;
+                trimmed[kv.Key] = kv.Value;
+            }
+            File.WriteAllText(SourcesPath, JsonSerializer.Serialize(trimmed, Options));
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     /// <summary>加载隐藏表。reset=true 表示文件损坏已备份并按空表运行（调用方需提示一次）。</summary>
     public static HashSet<string> LoadHidden(out bool reset)

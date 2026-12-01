@@ -1,0 +1,42 @@
+namespace LaunchDeck.Services;
+
+/// <summary>
+/// v2.6.0（方案 §4 / L-07）：哪些来源参与扫描。
+///
+/// 方案明确否决"把 Flare 那套逐路径开关搬过来"——普通用户看到
+/// <c>%APPDATA%\Microsoft\Windows\Start Menu\Programs</c> 只会懵，还会放大人为误操作。
+/// 这里只暴露 4 个语义化开关，覆盖 5 个物理目录（用户桌面 + 公共桌面合并成一类）。
+/// </summary>
+public sealed class ScanSources
+{
+    public const string StartMenuLabel = "开始菜单";
+    public const string CommonStartMenuLabel = "公共开始菜单";
+    public const string DesktopLabel = "桌面快捷方式";
+    public const string InstalledLabel = "已安装应用";
+
+    public bool StartMenu { get; set; } = true;
+    public bool CommonStartMenu { get; set; } = true;
+    public bool Desktop { get; set; } = true;
+    public bool Uwp { get; set; } = true;
+
+    public bool AllOn => StartMenu && CommonStartMenu && Desktop && Uwp;
+
+    public static ScanSources FromConfig(AppConfig cfg) => new()
+    {
+        StartMenu = cfg.SourceStartMenu,
+        CommonStartMenu = cfg.SourceCommonStartMenu,
+        Desktop = cfg.SourceDesktop,
+        Uwp = cfg.SourceUwp
+    };
+
+    /// <summary>哪些来源被关掉了（人话，用于提醒一行）</summary>
+    public string DescribeOff()
+    {
+        var off = new List<string>(4);
+        if (!StartMenu) off.Add(StartMenuLabel);
+        if (!CommonStartMenu) off.Add(CommonStartMenuLabel);
+        if (!Desktop) off.Add(DesktopLabel);
+        if (!Uwp) off.Add(InstalledLabel);
+        return string.Join("、", off);
+    }
+}

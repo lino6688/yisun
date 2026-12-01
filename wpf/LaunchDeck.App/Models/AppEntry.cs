@@ -16,6 +16,9 @@ public sealed class AppEntry : INotifyPropertyChanged
     public required string Kind { get; init; } // win32 | uwp | folder
     /// <summary>win32 = exe 路径；uwp = AUMID（应用用户模型 ID，用于激活）；folder = 空</summary>
     public required string Target { get; init; }
+    /// <summary>v2.6.0：来源标签（开始菜单 / 公共开始菜单 / 桌面快捷方式 / 已安装应用）。
+    /// 只用于设置页展示与来源开关说明，不参与任何匹配逻辑；文件夹与旧数据为空串。</summary>
+    public string Source { get; init; } = "";
     /// <summary>UWP 条目的图标缓存键（与 Target 相同），win32 为 exe 路径</summary>
     public string IconKey => Target;
 

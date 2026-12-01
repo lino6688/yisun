@@ -32,6 +32,16 @@ public partial class MainWindow : Window
     public int LayoutRows => _rows;
     public int LayoutIconPx => (int)Math.Round(IconSize);
 
+    /// <summary>v2.6.0：当前屏幕 DIP 尺寸（设置页算滑杆上限 / 实况条用）。
+    /// 与 ComputeLayout 同一套取值口径，避免两处算出不同的上限。</summary>
+    public (double W, double H) ScreenDip => (
+        ActualWidth > 200 ? ActualWidth : SystemParameters.PrimaryScreenWidth,
+        ActualHeight > 200 ? ActualHeight : SystemParameters.PrimaryScreenHeight);
+
+    /// <summary>v2.6.0：布局真的重排了（列/行/图标/页数有变化）→ 设置页实况条刷新。
+    /// 只在 UI 线程触发，订阅方无需调度。</summary>
+    public event Action? LayoutChanged;
+
     /// <summary>本次扫描不可用的来源（设置页展示）</summary>
     public IReadOnlyList<string> FailedSources => _failedSources;
 
@@ -663,13 +673,6 @@ public partial class MainWindow : Window
         }
 
         ApplyForeground(false);
-        if (a <= 0 && !acrylic)
-        {
-            Overlay.Background = Brushes.Transparent; // 滑杆 0 → 无遮罩，纯透明档与壁纸完全一致
-            OverlayVignette.Visibility = Visibility.Collapsed; // 真透明档同样不能压暗
-            return;
-        }
-        OverlayVignette.Visibility = Visibility.Visible;
         // v2.0.2：洗色按"背板类型"分开定，并用底图实际亮度做自适应。
         //
         // 快照档（snapshot，默认）：背景里已经有桌面图标糊成的浅斑，压太狠会变成"一片深蓝"
@@ -680,6 +683,23 @@ public partial class MainWindow : Window
         var src = App.BackdropSource;
         var wallpaper = string.Equals(src, "wallpaper", StringComparison.OrdinalIgnoreCase);
         var snapshot = string.Equals(src, "snapshot", StringComparison.OrdinalIgnoreCase);
+
+        // v2.6.0（方案 §3.2）：已经铺上模糊底时不要再走亚克力那套 140 保底洗色，
+        // 否则「背景模糊强度 = 关闭」也仍然压 140，用户会觉得设了没效果。
+        // v2.6.1：这里只关掉 acrylic，**不要顺手把 wallpaper 置真** ——
+        // 亮度必须按真实来源取（snapshot 抓屏 / wallpaper 壁纸），否则快照档会读到壁纸的旧亮度。
+        if (acrylic && BackdropShot.Visibility == Visibility.Visible) acrylic = false;
+
+        // 「关闭」档（a = 0）= 真的什么都不压：连上下那条渐晕也要一起收掉。
+        // 这段必须在亚克力判定**之后**做：放在前面时 acrylic 还没被降级，
+        // 快照档选了「关闭」仍会留下 0.52 的渐晕暗带（v2.6.1 修）。
+        if (a <= 0 && !acrylic)
+        {
+            Overlay.Background = Brushes.Transparent; // 滑杆 0 → 无遮罩，纯透明档与壁纸完全一致
+            OverlayVignette.Visibility = Visibility.Collapsed; // 真透明档同样不能压暗
+            return;
+        }
+        OverlayVignette.Visibility = Visibility.Visible;
 
         // 亮度自适应：暗背景 40 起步，亮背景最多抬到 104（41%）
         var luma = wallpaper ? BackdropWallpaper.LastMeanLuma : BackdropSnapshot.LastMeanLuma;
@@ -1162,6 +1182,8 @@ public partial class MainWindow : Window
         t.Tick += (_, _) =>
         {
             t.Stop();
+            // v2.6.0：关掉「自动发现新软件」后不再被动扫描（用户显式操作的那几处不受影响）
+            if (!App.Config.AutoRefresh) return;
             _ = DiffScanAsync("安装变化通知");
         };
         return t;
@@ -1175,6 +1197,7 @@ public partial class MainWindow : Window
         t.Tick += (_, _) =>
         {
             if (_isScanning) return;
+            if (!App.Config.AutoRefresh) return; // v2.6.0：自动发现关闭 → 不被动扫
             _ = DiffScanAsync("定时差量扫描");
         };
         t.Start();
@@ -1246,7 +1269,8 @@ public partial class MainWindow : Window
         // 原来只在"距上次扫描超过重扫间隔（默认 10 分钟）"才扫，用户卸载后马上打开看不到变化。
         // MinValue 时说明还没完成过全量扫描，不能在空表上做差量（会把所有条目当新增）
         if (_lastScanAt != DateTime.MinValue
-            && (DateTime.Now - _lastScanAt).TotalSeconds >= 10)
+            && (DateTime.Now - _lastScanAt).TotalSeconds >= 10
+            && App.Config.AutoRefresh)   // v2.6.0：自动发现关闭 → 唤起不扫
         {
             _ = DiffScanAsync("唤起差量扫描");
         }
@@ -1275,6 +1299,21 @@ public partial class MainWindow : Window
         {
             bmp = BackdropSnapshot.Capture();
             if (bmp is not null) LogLaunch("[backdrop] 壁纸不可用 → 退回落桌面快照");
+        }
+
+        // v2.6.1（固定快照档后的兜底）：抓屏在「显示器休眠 / 锁屏 / 安全桌面」时拿到的是全黑图
+        // （实测 720×480、平均亮度=0）。这时宁可退回壁纸模糊，也不要把整个窗口画成黑底 ——
+        // 用户锁屏回来第一次唤起就是这块底图。
+        if (!wall && bmp is not null && BackdropSnapshot.LastMeanLuma < 6)
+        {
+            var alt = BackdropWallpaper.Build();
+            if (alt is not null)
+            {
+                bmp = alt;
+                wall = true;
+                LogLaunch($"[backdrop] 抓屏全黑（平均亮度={BackdropSnapshot.LastMeanLuma:0}，"
+                          + "多为锁屏/显示器休眠）→ 退回壁纸模糊");
+            }
         }
 
         if (bmp is null)
@@ -1644,26 +1683,40 @@ public partial class MainWindow : Window
 
         // 设置页滑杆手动覆盖：各自只改一个变量，绝不触发联动（spec §07；0 = 该维度跟随屏幕）
         var cfg = App.Config;
-        var manualCols = Math.Clamp(cfg.Columns, 0, 16);
-        var manualRows = Math.Clamp(cfg.Rows, 0, 7);
-        var manualIcon = Math.Clamp(cfg.IconPx, 0, 128);
-        if (manualCols > 0) L.Cols = Math.Clamp(manualCols, 4, 16);
-        if (manualRows > 0) L.Rows = Math.Clamp(manualRows, 3, 7);
+        var manualCols = Math.Clamp(cfg.Columns, 0, LayoutLimits.MaxColsHard);
+        var manualRows = Math.Clamp(cfg.Rows, 0, LayoutLimits.MaxRowsHard);
+        var manualIcon = Math.Clamp(cfg.IconPx, 0, LayoutSpec.IconSteps[0]);
+
+        // v2.6.0（方案 §2 F-2）：手动值一律按当前屏幕的「画得出」上限收口。
+        // 老配置里存的 16 列 / 7 行 / 96px 在窄屏上画不出来（设置页曾承诺过），
+        // 这里兜底，保证"滑块可拖到的每一个值都能 1:1 画出"。
+        var maxCols = LayoutLimits.MaxCols(w);
+        var maxRows = LayoutLimits.MaxRows(w, h);
+        if (manualCols > maxCols)
+        {
+            LogLaunch($"[布局] 列数 {manualCols} 超过当前屏幕上限 {maxCols}（屏宽 {w:F0}）→ 取 {maxCols}");
+            manualCols = maxCols;
+        }
+        if (manualRows > maxRows)
+        {
+            LogLaunch($"[布局] 行数 {manualRows} 超过当前屏幕上限 {maxRows}（屏幕 {w:F0}×{h:F0}）→ 取 {maxRows}");
+            manualRows = maxRows;
+        }
+        if (manualCols > 0) L.Cols = Math.Clamp(manualCols, LayoutLimits.MinCols, maxCols);
+        if (manualRows > 0) L.Rows = Math.Clamp(manualRows, LayoutLimits.MinRows, maxRows);
         if (manualIcon > 0)
         {
             // v2.1.2：手动档也要守密度上限。超过 56% 列宽后，图标两侧只剩十几像素，
             // 「落到图标上」与「落到它旁边」两块区域几乎重叠 —— 拖拽手感直接崩。
             // 超限时向下取最近的档位（不四舍五入：宁可小一档，也不让边界糊在一起）。
-            var cap = w / (Math.Clamp(L.Cols, 4, 16) + 1) * LayoutSpec.IconFillMax;
-            var eff = manualIcon;
-            if (manualIcon > cap)
+            // v2.6.2：再叠一条行高约束 —— 行距铺满后 pitch = bandH / rows，图标 + 标签得放得进去。
+            var eff = LayoutLimits.ClampIcon(manualIcon, w, L.Cols, h, L.Rows);
+            if (eff != manualIcon)
             {
-                eff = LayoutSpec.IconSteps.FirstOrDefault(s => s <= cap,
-                      LayoutSpec.IconSteps[^1]);
-                LogLaunch($"[布局] 图标 {manualIcon} 超过密度上限 {cap:0}（列宽 {w / (L.Cols + 1):0} × " +
-                          $"{LayoutSpec.IconFillMax:P0}）→ 取 {eff}");
+                LogLaunch($"[布局] 图标 {manualIcon} 超过密度上限 " +
+                          $"（列宽 {w / (L.Cols + 1):0} × {LayoutSpec.IconFillMax:P0}）→ 取 {eff}");
             }
-            L.Icon = Math.Clamp(eff, 88, 128);
+            L.Icon = eff;
         }
 
         // 闸三 · 列数滞回 6%：屏宽卡在换列边界附近时维持原列数（手动列数不受限；DPI/显示器变更 force 重排）
@@ -1673,12 +1726,9 @@ public partial class MainWindow : Window
             L.Cols = _cols;
         }
         LayoutSpec.ApplyGeometry(L, w, bandH); // 列宽/边距/行距永远重算，不接受外部赋值
-        if (manualRows > 0)
-        {
-            // spec §07 手动档语义：用户钉死行数 = 这 N 行铺满 band（多余高度摊进行距，不留 air）
-            L.PitchY = Math.Max(L.Icon + LayoutSpec.LabelAllowanceFor(L.Icon), bandH / L.Rows);
-            L.Air = Math.Max(0, (bandH - L.Rows * L.PitchY) / 2);
-        }
+        // v2.6.2：这里原来有一段「手动档把行距摊满 band、Air 清零」的特例，自动档走不到 ——
+        // 同一组 7 列 × 5 行 × 96px 因此出现 134 与 178 两种行距。特例已并入 ApplyGeometry，
+        // 现在两种模式同一套几何（详见 LayoutSpec.ApplyGeometry 注释）。
 
         var pageCount = (int)Math.Ceiling(Math.Max(1, Deck.Count) / (double)(L.Cols * L.Rows));
         if (!force && L.Cols == _cols && L.Rows == _rows && pageCount == _pageCount) return false;
@@ -1740,6 +1790,9 @@ public partial class MainWindow : Window
         // v2.3.1：窗口尺寸/布局变了 → 卡片位置与玻璃裁切也要跟着重算（卡片是按成员数定的，尺寸不变，
         // 但屏幕正中变了：不重算的话玻璃里透出的就不是"卡片背后那块壁纸"了）
         if (_openFolder is not null) UpdateFolderGlassRect();
+
+        // v2.6.0：实况条订阅方（设置页）刷新「当前屏幕实际生效」
+        try { LayoutChanged?.Invoke(); } catch { /* 订阅方异常不影响布局 */ }
 
         return true;
     }
@@ -6713,17 +6766,19 @@ public partial class MainWindow : Window
 
     // ---------------- 扫描 ----------------
 
-    /// <summary>BUG-018：全量扫描带一次重试（间隔 5s，PRD 9.4）；两次都失败返回 null。</summary>
+    /// <summary>BUG-018：全量扫描带一次重试（间隔 5s，PRD 9.4）；两次都失败返回 null。
+    /// v2.6.0：按「应用来源」开关决定扫哪些目录，UWP 也受开关控制。</summary>
     private async Task<ScanResult?> ScanWithRetryAsync()
     {
+        var sources = ScanSources.FromConfig(App.Config);
         for (var attempt = 0; attempt <= 1; attempt++)
         {
             try
             {
                 return await Task.Run(() =>
                 {
-                    var result = ShortcutScanner.ScanDetailed();
-                    result.Entries.AddRange(UwpScanner.Scan());
+                    var result = ShortcutScanner.ScanDetailed(sources);
+                    if (sources.Uwp) result.Entries.AddRange(UwpScanner.Scan());
                     result.Entries.Sort((a, b) =>
                         string.Compare(a.Name, b.Name, StringComparison.CurrentCultureIgnoreCase));
                     return result;
@@ -6736,6 +6791,25 @@ public partial class MainWindow : Window
             }
         }
         return null;
+    }
+
+    /// <summary>v2.6.0：记一份「目标 → 来源」映射（隐藏列表第二行要显示来源，而隐藏条目本身不再参与扫描）</summary>
+    private static void SaveSourceMap(IReadOnlyCollection<AppEntry> entries)
+    {
+        try
+        {
+            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var e in entries)
+            {
+                if (e.Target.Length == 0 || string.IsNullOrEmpty(e.Source)) continue;
+                map[e.Target] = e.Source;
+            }
+            if (map.Count > 0) LayoutStore.SaveSources(map);
+        }
+        catch (Exception ex)
+        {
+            LogLaunch($"!! [扫描] 来源映射保存失败：{ex.GetType().Name}");
+        }
     }
 
     public async Task ScanAsync()
@@ -6763,6 +6837,7 @@ public partial class MainWindow : Window
 
             var entries = scan.Entries;
             _failedSources = scan.FailedSources; // BUG-038：无权限来源如实上报
+            SaveSourceMap(entries);              // v2.6.0：来源标签映射（含随后被隐藏过滤掉的条目）
             var scanMs = sw.ElapsedMilliseconds;
             _lastScanAt = DateTime.Now;
 
@@ -7753,6 +7828,7 @@ public partial class MainWindow : Window
             }
             _failedSources = scan.FailedSources; // BUG-038
             var fresh = scan.Entries;
+            SaveSourceMap(fresh);                // v2.6.0：来源标签映射（差量也刷新）
             var scanMs = sw.ElapsedMilliseconds; // 只统计扫描本身，不含后续图标提取
 
             // 隐藏豁免：已隐藏的应用不复活

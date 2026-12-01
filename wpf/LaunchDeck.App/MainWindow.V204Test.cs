@@ -1324,13 +1324,22 @@ public partial class MainWindow
                               && Math.Abs(vb.X - cardTopLeft.X) < 3 && Math.Abs(vb.Y - cardTopLeft.Y) < 3
                               && Math.Abs(vb.Width - FolderCard.ActualWidth) < 3
                               && Math.Abs(vb.Height - FolderCard.ActualHeight) < 3;
-                        var tintAlpha = (FolderTint.Background as LinearGradientBrush)?.GradientStops
-                            .Min(g => g.Color.A) ?? 255;
-                        // 色层透明度跟着背景亮度走：有壁纸时 55%~86% 之间（透出壁纸但仍压得住白字），
-                        // 没壁纸时退回 76% 兜底值 —— 两头都算"玻璃"，但不能是实心板（<0xE0）
+                        // 色层透明度跟着背景亮度走：有壁纸时 **基准档** 55%~86%（透出壁纸但仍压得住白字），
+                        // 没壁纸时退回 76% 兜底值 —— 两头都算"玻璃"，但不能是实心板（<0xE0）。
+                        //
+                        // 断言必须卡"基准档"（中间那道 stop），不能卡"最淡那一段"：
+                        // 三段渐变是 基准+14 / 基准 / 基准−12（顶亮下暗的受光），最淡段恒等于 基准−12。
+                        // v2.6.0 起背景固定取壁纸（方案 L-03），壁纸偏暗时基准会落到 55% 下限 0x8C，
+                        // 此时最淡段必然是 0x80 —— 拿 0x8C 去卡最淡段，等于要求基准 ≥ 68%，把下限逻辑判死。
+                        var tintStops = (FolderTint.Background as LinearGradientBrush)?.GradientStops;
+                        var tintBase = tintStops is { Count: 3 } ? tintStops[1].Color.A : -1;
+                        var tintMin = tintStops is null ? 255 : tintStops.Min(g => g.Color.A);
+                        var tintMax = tintStops is null ? 0 : tintStops.Max(g => g.Color.A);
                         var tintOk = wantGlass
-                            ? tintAlpha is >= 0x8C and <= 0xDD
-                            : Math.Abs(tintAlpha - CardTintAlpha) < 3;
+                            ? tintBase is >= 0x8C and <= 0xDD
+                              && tintMax == Math.Min(255, tintBase + 14)
+                              && tintMin == Math.Max(0, tintBase - 12)
+                            : Math.Abs(tintBase - CardTintAlpha) < 3;
 
                         // 无整页压暗（卡片外区域像素亮度）
                         CaptureSelfTest("folder-card-v231");
@@ -1349,7 +1358,8 @@ public partial class MainWindow
                             + $"成员留白 {gapInfo}={gapOk}；"
                             + $"玻璃层 可用={wantGlass}({BackdropShot.Visibility}/{BackdropShot.Source is not null}) 可见={glassVisible}"
                             + $"/裁切=({vb.X:0},{vb.Y:0},{vb.Width:0}×{vb.Height:0}) 卡片=({cardTopLeft.X:0},{cardTopLeft.Y:0})/{glassOk}/"
-                            + $"色层最低 α={tintAlpha:X2}={tintOk}"
+                            + $"色层 α 基准={(tintBase < 0 ? "无" : tintBase.ToString("X2"))}"
+                            + $"（{tintMin:X2}~{tintMax:X2}，基准 {0x8C:X2}~{0xDD:X2}）={tintOk}"
                             + $" → {(pass17 ? "PASS" : "FAIL")}");
 
                         CloseFolder();
