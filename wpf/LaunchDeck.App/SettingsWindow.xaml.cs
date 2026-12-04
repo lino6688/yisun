@@ -438,13 +438,13 @@ public partial class SettingsWindow : Window
         HotkeyEffective.Text = _main.CurrentHotkey;
     }
 
-    /// <summary>v2.6.0（方案 §3.2）：不透明度滑块 → 三档「关闭 / 默认 / 增强」</summary>
+    /// <summary>v2.7.0（M-01）：模糊强度两档「默认 20% / 增强 45%」（「关闭」档已删）</summary>
     private void OnAlphaLevelChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_loading) return;
         if (int.TryParse((AlphaBox.SelectedItem as ComboBoxItem)?.Tag as string, out var pct))
         {
-            App.Config.OverlayAlpha = Math.Clamp(pct, 0, 100);
+            App.Config.OverlayAlpha = Math.Clamp(pct, ConfigMigration.AlphaMin, 100);
         }
         SaveAndApply();
     }

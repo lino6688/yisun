@@ -124,6 +124,10 @@ public partial class App : Application
     /// <summary>v2.6.0 自检：布局上限矩阵 / 设置项迁移 / 应用来源开关 / 隐藏列表来源映射</summary>
     public static bool V260Test { get; private set; }
 
+    /// <summary>v2.7.1（E-03）：内存自检（--memtest），静置秒数默认 30</summary>
+    public static bool MemTest { get; private set; }
+    public static int MemTestSettle { get; private set; } = 30;
+
     /// <summary>诊断：--updateurl=&lt;url&gt; 把「检查更新」指向本地桩，用来验收「有新版本」的界面态。
     /// 仅 Debug 编译会赋值，发布版恒为 null。</summary>
     public static string? UpdateApiOverride { get; private set; }
@@ -172,6 +176,7 @@ public partial class App : Application
         "--migratetest",
         "--updatetest",
         "--v260test",
+        "--memtest",
         "--menutest", "--fpstest", "--pagetest", "--zonetest", "--fliptest", "--searchperf",
         "--droptest", "--mergetest", "--dragtest", "--wheeltest", "--wiggle", "--probe",
         "--combotest",
@@ -323,6 +328,23 @@ public partial class App : Application
         }
         SetupTray(silent: IsAutoStartLaunch);
 
+#if DEBUG
+        // v2.7.0：--settingspage=N 直接打开设置页并定位到第 N 页（截验收图用；
+        // 原来该参数只在用户手动点开设置后才生效，自动化截图根本等不到那一刻）
+        if (SettingsPage >= 0)
+        {
+            var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(900) };
+            t.Tick += (_, _) => { t.Stop(); OpenSettings(); };
+            t.Start();
+        }
+
+        // v2.7.1（E-03）：内存自检在真实窗口上跑（唤起/隐藏两采样点 + 唤起延迟）
+        if (MemTest)
+        {
+            _ = _window.RunMemTestAsync(MemTestSettle);
+        }
+#endif
+
         if (corrupted)
         {
             Balloon("配置文件已损坏，已备份为 config.json.corrupt 并恢复默认设置。", ToolTipIcon.Warning);
@@ -353,8 +375,12 @@ public partial class App : Application
         Log("[迁移] 设置项迁移（v2.6.x）：" + string.Join("；", notes));
     }
 
-    /// <summary>v2.6.0：模糊强度三档 = 0% / 20% / 45%，老的自定义值取最近档</summary>
+    /// <summary>v2.7.0：模糊强度两档 = 20% / 45%，老的自定义值（含 0）取最近档</summary>
     public static int SnapOverlayAlpha(int pct) => ConfigMigration.SnapOverlayAlpha(pct);
+
+    /// <summary>v2.7.0（M-04）：渲染层实际使用的强度值 —— 下限 20，配置被手工改回 0 也按「默认」画。
+    /// 抽成一处是为了自检能直接断言（L7d），不必起窗口。</summary>
+    public static int EffectiveOverlayAlpha(int pct) => Math.Clamp(pct, ConfigMigration.AlphaMin, 100);
 
     /// <summary>背景档位归一化：未知值按纯透明处理</summary>
     private static string NormalizeMode(string? mode) => mode switch
@@ -435,6 +461,9 @@ public partial class App : Application
         MigrateTest = Has("--migratetest");
         UpdateTest = Has("--updatetest");
         V260Test = Has("--v260test");
+        // v2.7.1（E-03）：内存自检；--memtest=10 可缩短静置（默认 30s × 3）
+        MemTest = Has("--memtest") || args.Any(a => a.StartsWith("--memtest=", StringComparison.OrdinalIgnoreCase));
+        if (Value("--memtest=") is { Length: > 0 } mt && int.TryParse(mt, out var mtSec)) MemTestSettle = mtSec;
         UpdateApiOverride = Value("--updateurl=");
         UxTest = Has("--uxtest");
         EdgeTest = Has("--edgetest");

@@ -327,12 +327,11 @@
                                 </Grid.ColumnDefinitions>
                                 <StackPanel>
                                     <TextBlock Text="背景模糊强度" Style="{StaticResource RowTitle}" />
-                                    <TextBlock Text="调大背景更糊、图标和文字更清楚；选「关闭」就是完全透明，直接看到唤起前的桌面。"
+                                    <TextBlock Text="调大背景更糊、图标和文字更清楚。默认适合大多数壁纸；壁纸偏亮、字看不清时改「增强」。"
                                                Style="{StaticResource RowDesc}" />
                                 </StackPanel>
                                 <ComboBox x:Name="AlphaBox" Grid.Column="1" Style="{StaticResource Combo}"
                                           Width="140" SelectionChanged="OnAlphaLevelChanged">
-                                    <ComboBoxItem Content="关闭" Tag="0" />
                                     <ComboBoxItem Content="默认" Tag="20" />
                                     <ComboBoxItem Content="增强" Tag="45" />
                                 </ComboBox>

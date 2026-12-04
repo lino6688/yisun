@@ -209,6 +209,19 @@ public partial class MainWindow
         }
     }
 
+    /// <summary>v2.7.1（E-02）：隐藏时释放离屏页的光栅化缓存（整页 BitmapCache 是几 MB 级）。
+    /// 当前页保留 —— 唤起首帧不能重新光栅化；下次唤起 LayoutSlices 会把需要的页重新挂上。</summary>
+    private void ReleasePageCaches()
+    {
+        if (!_slicesReady) return;
+        for (var i = 0; i < _slices.Length; i++)
+        {
+            if (_slicePage[i] < 0 || _slicePage[i] == _currentPage) continue;
+            _slices[i].CacheMode = null;
+            _slices[i].Visibility = Visibility.Collapsed;
+        }
+    }
+
     /// <summary>落位后把完全离屏的槽收起（省掉后续每帧的合成开销）</summary>
     private void TrimOffscreenSlices()
     {

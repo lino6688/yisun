@@ -421,6 +421,14 @@ public partial class MainWindow : Window
     private string _fpsScene = "grid";
     private DateTime _fpsSceneAt = DateTime.MinValue;
 
+    // ---------------- v2.7.1 后台空闲管理（E-01/E-02/E-05） ----------------
+
+    /// <summary>隐藏后延时执行一次内存回收；每次隐藏最多一次</summary>
+    private System.Windows.Threading.DispatcherTimer? _idleTrimTimer;
+    private DateTime _hiddenAt = DateTime.MinValue;
+    private bool _trimmedThisHide;
+    private bool _fpsPausedByHide;
+
     /// <summary>NFR-11：按实际动作标场景，QA 才能分别取到 唤起 / 翻页 / 展开 的样本</summary>
     private void MarkScene(string scene)
     {
@@ -483,6 +491,9 @@ public partial class MainWindow : Window
             if (now < _fpsNextSample) return;
 
             _fpsNextSample = now.AddSeconds(5);
+#if DEBUG
+            _fpsSampleCount++;   // v2.7.1（E-03）：--memtest 用它证明"隐藏期间不再采样"
+#endif
             var budget = refresh > 0 ? 1000.0 / refresh : 1000.0 / 60;
             var logged = false;
             foreach (var (sceneName, bucket) in _fpsByScene.ToList())
@@ -650,10 +661,12 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <summary>FR-40：背景遮罩透明度 0-100，即时生效（0 = 完全无遮罩；BUG-005/036）</summary>
+    /// <summary>FR-40：背景遮罩透明度 0-100，即时生效（0 = 完全无遮罩；BUG-005/036）
+    /// v2.7.0（M-04）：下限钳到 20 —— 「关闭」档已删除，配置被手工改回 0 也按「默认」渲染，
+    /// 否则又会出现"设了没效果"（快照亮色时 0 档仍要压 52 的保底遮罩）。</summary>
     public void ApplyOverlayAlpha(int pct)
     {
-        var a = Math.Clamp(pct, 0, 100);
+        var a = App.EffectiveOverlayAlpha(pct);
         var light = string.Equals(App.BackgroundMode, "solidLight", StringComparison.OrdinalIgnoreCase);
         var solid = light || string.Equals(App.BackgroundMode, "solid", StringComparison.OrdinalIgnoreCase);
         var transparent = string.Equals(App.BackgroundMode, "transparent", StringComparison.OrdinalIgnoreCase);
@@ -685,20 +698,13 @@ public partial class MainWindow : Window
         var snapshot = string.Equals(src, "snapshot", StringComparison.OrdinalIgnoreCase);
 
         // v2.6.0（方案 §3.2）：已经铺上模糊底时不要再走亚克力那套 140 保底洗色，
-        // 否则「背景模糊强度 = 关闭」也仍然压 140，用户会觉得设了没效果。
+        // 否则会觉得"调了没效果"。
         // v2.6.1：这里只关掉 acrylic，**不要顺手把 wallpaper 置真** ——
         // 亮度必须按真实来源取（snapshot 抓屏 / wallpaper 壁纸），否则快照档会读到壁纸的旧亮度。
         if (acrylic && BackdropShot.Visibility == Visibility.Visible) acrylic = false;
 
-        // 「关闭」档（a = 0）= 真的什么都不压：连上下那条渐晕也要一起收掉。
-        // 这段必须在亚克力判定**之后**做：放在前面时 acrylic 还没被降级，
-        // 快照档选了「关闭」仍会留下 0.52 的渐晕暗带（v2.6.1 修）。
-        if (a <= 0 && !acrylic)
-        {
-            Overlay.Background = Brushes.Transparent; // 滑杆 0 → 无遮罩，纯透明档与壁纸完全一致
-            OverlayVignette.Visibility = Visibility.Collapsed; // 真透明档同样不能压暗
-            return;
-        }
+        // v2.7.0（M-01/M-04）：「关闭」档已删除，入口已把 a 钳在 ≥20，
+        // 原来"a = 0 就透明 + 收渐晕"的分支不会再走到，直接去掉，免得有人以为还支持真透明。
         OverlayVignette.Visibility = Visibility.Visible;
 
         // 亮度自适应：暗背景 40 起步，亮背景最多抬到 104（41%）
@@ -1245,6 +1251,10 @@ public partial class MainWindow : Window
         _suppressHide = false;
         Focus();
         if (wasHidden) StatsStore.RecordOpen(); // BUG-016：唤起次数
+        if (wasHidden) ResumeHiddenWork();     // v2.7.1：FPS 统计接回来
+#if DEBUG
+        if (wasHidden) BeginWakeTiming();      // v2.7.1：--memtest 的唤起延迟口径（Show→首帧）
+#endif
 
         // BUG-060/069：窗口显隐后 DWM 亚克力材质可能失效（整块均匀灰）→ 显示后多个时机重载，
         // 单一 Loaded 时机不可靠：DWM 在窗口首帧合成前设置的背板会被丢弃，等真正合成完成才生效
@@ -1467,6 +1477,123 @@ public partial class MainWindow : Window
         Hide();
         _hideAnimating = false;
         RestoreForegroundWindow(); // BUG-003
+
+        // v2.7.1（E-01/E-02/E-05）：关上门就把没人看的活停掉
+        PauseHiddenWork();
+    }
+
+    /// <summary>
+    /// v2.7.1 一期：隐藏后的"该歇就歇"。
+    ///
+    /// 三个都是「没人看时还一直在干」的活：
+    ///   ① FPS 统计定时器每秒算一次帧率、写一次 UI 文本、每 5 秒扫一遍分桶记日志；
+    ///   ② 离屏页的 BitmapCache（整页光栅化位图）没人看也占着；
+    ///   ③ 托管堆里已经用不掉的碎片，等 GC 自然回收要很久。
+    ///
+    /// 全屏启动器的热键速度取决于"窗口已在内存里"，这些清理都不影响它。
+    /// </summary>
+    private void PauseHiddenWork()
+    {
+        try
+        {
+            _hiddenAt = DateTime.UtcNow;
+            _trimmedThisHide = false;
+
+            if (_fpsTimer is { IsEnabled: true })
+            {
+                _fpsTimer.Stop();
+                _fpsPausedByHide = true;
+            }
+            // 诊断行没必要留着一个格式化好的字符串（下次唤起 1 秒内会重写）
+            FpsText.Text = string.Empty;
+
+            ReleasePageCaches();   // 只管非当前页
+            ScheduleIdleTrim();    // 3 秒后再说：别和隐藏动画/焦点归还抢时间
+
+            LogLaunch("[mem] 隐藏 → 停 FPS 定时器、清离屏页缓存"
+                + $"（fps 暂停={_fpsPausedByHide}）");
+        }
+        catch (Exception ex)
+        {
+            LogLaunch("!! [mem] 隐藏清理失败: " + ex.Message);
+        }
+    }
+
+    /// <summary>v2.7.1（E-01）：唤起时把 FPS 统计接回来，采样窗口归零（否则首条样本的 fps 会被长间隔稀释成 0）</summary>
+    private void ResumeHiddenWork()
+    {
+        try
+        {
+            _idleTrimTimer?.Stop();
+
+            if (_fpsPausedByHide && _fpsTimer is not null)
+            {
+                _fpsFrames = 0;
+                _fpsWindowStart = DateTime.UtcNow;
+                _fpsNextSample = DateTime.UtcNow.AddSeconds(5);
+                _fpsTimer.Start();
+                _fpsPausedByHide = false;
+                LogLaunch($"[mem] 唤起 → 恢复 FPS 定时器（隐藏 {(DateTime.UtcNow - _hiddenAt).TotalSeconds:F0}s）");
+            }
+        }
+        catch (Exception ex)
+        {
+            LogLaunch("!! [mem] 唤起恢复失败: " + ex.Message);
+        }
+    }
+
+    /// <summary>v2.7.1（E-05）：隐藏后延时 8s 做一次 GC + 清空工作集。
+    /// 为什么是 8s 而不是立刻：清空工作集后首次唤起要软缺页，实测会让唤起慢 70ms 左右；
+    /// 短暂开合（几秒内又唤起）的用户不该为这个买单，所以只对"确实离开了一会儿"的情况做。
+    /// 只在真正空闲时执行 —— 拖拽中、翻页动画中、文件夹展开中都不碰。</summary>
+    private void ScheduleIdleTrim()
+    {
+        _idleTrimTimer?.Stop();
+        _idleTrimTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(8) };
+        _idleTrimTimer.Tick += (_, _) =>
+        {
+            _idleTrimTimer!.Stop();
+            if (_trimmedThisHide || !CanTrimNow()) return;
+            _trimmedThisHide = true;
+            TrimIdleMemory();
+        };
+        _idleTrimTimer.Start();
+    }
+
+    private bool CanTrimNow() =>
+        !IsVisible && !_dragging && !_animating && !_flipLoopRunning
+        && FolderOverlay.Visibility != Visibility.Visible;
+
+    private void TrimIdleMemory()
+    {
+        try
+        {
+            var p = Process.GetCurrentProcess();
+            var gcBefore = GC.GetTotalMemory(false);
+            var privBefore = p.PrivateMemorySize64;
+            var wsBefore = p.WorkingSet64;
+
+            // 两次收集：第一次回收，finalizer 跑完后再收一次才算干净
+            GC.Collect(2, GCCollectionMode.Forced, blocking: false, compacting: true);
+            GC.WaitForPendingFinalizers();
+            GC.Collect(2, GCCollectionMode.Forced, blocking: false, compacting: true);
+            var gcAfter = GC.GetTotalMemory(false);
+
+            // 实测：传 -1/-1（能清多少清多少）WS 450MB→20MB，唤起首帧多花 9~12ms（软缺页）；
+            // 传"保留下限"的写法不会立刻生效（系统要等到内存压力才收），WS 基本不降 —— 所以用全清。
+            var trimmed = NativeMethods.TrimWorkingSet(p.Handle);
+            p.Refresh();
+
+            LogLaunch($"[mem] 隐藏空闲 8s → GC {b2m(gcBefore)}→{b2m(gcAfter)}，"
+                + $"Private {b2m(privBefore)}→{b2m(p.PrivateMemorySize64)}，"
+                + $"WS {b2m(wsBefore)}→{b2m(p.WorkingSet64)}，Trim={trimmed}");
+
+            static string b2m(long bytes) => $"{bytes / 1048576.0:F1}MB";
+        }
+        catch (Exception ex)
+        {
+            LogLaunch("!! [mem] 空闲回收失败: " + ex.Message);
+        }
     }
 
     // ---------------- BUG-009 轻提示（非模态 Toast） ----------------

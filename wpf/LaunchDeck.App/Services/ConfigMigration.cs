@@ -19,10 +19,15 @@ public static class ConfigMigration
     public const int BackdropRevV261 = 11;
     public const string BackdropFixed = "snapshot";
 
-    /// <summary>三档模糊强度对应的遮罩不透明度（关闭 / 默认 / 增强）</summary>
-    public static readonly int[] AlphaStops = { 0, 20, 45 };
+    /// <summary>v2.7.0（迭代 1 / M-02）：模糊强度两档「默认 20% / 增强 45%」。
+    /// 「关闭」档已删除 —— 它并不是真的关闭（渲染层仍要压一层遮罩才不会让白字糊掉），
+    /// 文案与效果不符，用户反馈不好，减法比改文案彻底。</summary>
+    public static readonly int[] AlphaStops = { 20, 45 };
 
-    /// <summary>老的自定义不透明度取最近档；返回 0 / 20 / 45</summary>
+    /// <summary>v2.7.0（M-04）：档位下限。配置被手工改回 0 也按 20 渲染，避免"设了没效果"重现</summary>
+    public const int AlphaMin = 20;
+
+    /// <summary>老的自定义不透明度取最近档；返回 20 / 45（0 与 100 也各自收到最近的档）</summary>
     public static int SnapOverlayAlpha(int pct)
     {
         var best = AlphaStops[0];
@@ -61,7 +66,9 @@ public static class ConfigMigration
         if (cfg.BackdropSourceRev < BackdropRevV261
             || !string.Equals(cfg.BackdropSource, BackdropFixed, StringComparison.OrdinalIgnoreCase))
         {
-            notes.Add($"模糊材质来源 {cfg.BackdropSource} → 桌面快照");
+            // 值本来就对、只是版本号偏老（新装/自检构造的配置）→ 只抬版本号，不写"改了什么"的假日志
+            if (!string.Equals(cfg.BackdropSource, BackdropFixed, StringComparison.OrdinalIgnoreCase))
+                notes.Add($"模糊材质来源 {cfg.BackdropSource} → 桌面快照");
             cfg.BackdropSource = BackdropFixed;
         }
         if (cfg.BackdropSourceRev < BackdropRevV261) cfg.BackdropSourceRev = BackdropRevV261;
@@ -73,11 +80,13 @@ public static class ConfigMigration
             notes.Add("扫描间隔 → 30 分钟（界面改为开关）");
         }
 
-        // ④ 不透明度滑块 → 三档模糊强度
+        // ④ 不透明度滑块 → 两档模糊强度（v2.7.0 去掉「关闭」：0 静默升到 20，不弹提示）
         var snapped = SnapOverlayAlpha(cfg.OverlayAlpha);
         if (snapped != cfg.OverlayAlpha)
         {
-            notes.Add($"遮罩不透明度 {cfg.OverlayAlpha}% → {snapped}%");
+            notes.Add(cfg.OverlayAlpha == 0
+                ? "模糊强度 关闭(0%) → 默认(20%)"
+                : $"遮罩不透明度 {cfg.OverlayAlpha}% → {snapped}%");
             cfg.OverlayAlpha = snapped;
         }
 

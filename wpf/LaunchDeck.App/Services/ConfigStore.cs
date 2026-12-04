@@ -25,8 +25,9 @@ public class AppConfig
     public int FolderGridSide { get; set; } = 3;
     /// <summary>I-5 创建后行为：合并成文件夹后自动展开并聚焦命名框（默认开，对齐 macOS/iOS）。
     /// 关掉则只建"未命名文件夹"，用户自己点开改名。</summary>
-    /// <summary>背景遮罩不透明度 0-100（FR-40 滑杆，即时生效；0 = 完全无遮罩）</summary>
-    public int OverlayAlpha { get; set; }
+    /// <summary>背景遮罩不透明度 20-45（FR-40；v2.7.0 起只有两档：默认 20 / 增强 45）。
+    /// 「关闭」档已删，默认即 20；字段保留不删，老配置 0 静默升到 20。</summary>
+    public int OverlayAlpha { get; set; } = ConfigMigration.AlphaMin;
     /// <summary>背景材质来源（v2.0 对标 Flare T2-B/C）：
     /// system = DWM 系统亚克力（半径小、带噪点，需要重压洗色）；
     /// snapshot = 唤起前抓一张桌面自己模糊（动态壁纸/覆盖层场景下能看到真实背景）；

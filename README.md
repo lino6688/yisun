@@ -27,7 +27,7 @@ Windows 全屏网格启动器 / 应用管理器：热键唤起、拼音搜索、
 - **解决什么问题**：应用一多，开始菜单翻页难找、桌面快捷方式越堆越乱。
 - **怎么用**：按热键 → 全屏图标墙铺开 → 输入拼音首字母秒搜 → 点一下打开，Esc 收起。
 - **适合谁**：效率党、Mac 转 Windows 用户、桌面美化爱好者、老电脑用户。
-- **凭什么选它**：免费开源（MIT）、约 6 MB、不联网无遥测、中文原生、Win10/11 通用。
+- **凭什么选它**：免费开源（MIT）、约 6 MB、收起后台只占十几 MB 内存、不联网无遥测、中文原生、Win10/11 通用。
 
 ![主界面](docs/screenshots/main-grid.png)
 
@@ -39,7 +39,7 @@ Windows 全屏网格启动器 / 应用管理器：热键唤起、拼音搜索、
 
 | 通用 | 外观 |
 |---|---|
-| ![](docs/screenshots/settings-general.png) | ![](docs/screenshots/settings-appearance.png) |
+| ![](docs/screenshots/settings-general.png) | ![](docs/screenshots/v270-appearance.png) |
 | **行为** | **赞助** |
 | ![](docs/screenshots/settings-behavior.png) | ![](docs/screenshots/settings-sponsor.png) |
 | **关于** | **隐藏列表一键恢复** |
@@ -58,9 +58,9 @@ Windows 全屏网格启动器 / 应用管理器：热键唤起、拼音搜索、
 - **拖拽整理**：拖到格位松手排序、拖到图块上合并成文件夹、拖到屏幕边缘翻页
 - **文件夹**：拖拽合并有「充能」进度反馈；展开后是真毛玻璃卡片（透出背后壁纸），主网格整体淡出
 - **搜索**：拼音首字母 / 全拼 / 英文名，输入即筛
-- **背景**：桌面快照自模糊（锁屏 / 显示器休眠抓屏全黑时自动退回壁纸模糊），模糊强度三档可调（关闭 / 默认 / 增强），支持动态壁纸（Lively）
+- **背景**：桌面快照自模糊（锁屏 / 显示器休眠抓屏全黑时自动退回壁纸模糊），模糊强度两档（默认 / 增强），支持动态壁纸（Lively）
 - **设置**：卡片式深色界面、改一项立即生效并落盘；应用来源四个开关自由组合、隐藏列表行内一键恢复；关于页可手动检查更新（只在点击时访问 GitHub），赞助页静置收款码、不弹窗
-- **轻**：框架依赖发布约 6 MB，常驻内存低；无后台网络请求、无遥测（检查更新仅在手动点击时访问 GitHub 取版本号）
+- **省内存**：收起后台后自动「歇下来」——停掉后台空转的统计定时器、释放离屏页位图缓存、静置片刻后把工作集交还系统。任务管理器「内存」列从 300+ MB 降到约 20 MB，静置多久都不涨；唤起速度不受影响（实测劣化 ≤ +15ms，不可感知）
 
 ## 构建
 
@@ -76,8 +76,8 @@ dotnet run                # 启动
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\build-release.ps1
-# → dist\Yisun-Portable-v2.6.2.zip
-# → dist\Yisun-Setup-v2.6.2.exe
+# → dist\Yisun-Portable-v2.7.1.zip
+# → dist\Yisun-Setup-v2.7.1.exe
 ```
 
 图标重新生成（改设计才需要）：`python tools/make-icon.py`，输出 `Assets/app.ico`（16/24/32/48/64/128/256 七个尺寸，≤24px 自动切简化版）。
@@ -105,6 +105,7 @@ powershell -ExecutionPolicy Bypass -File tools\build-release.ps1
 | `wpf/LaunchDeck.App/MainWindow.xaml.cs` | 主窗口：拖拽落点、悬停意图、合并预览、文件夹 |
 | `wpf/LaunchDeck.App/MainWindow.Spring.cs` | 让位弹簧、FLIP 补位动效、翻页位移 |
 | `wpf/LaunchDeck.App/MainWindow.V204Test.cs` | 自检 `--v204test`（R1~R19） |
+| `wpf/LaunchDeck.App/MainWindow.MemTest.cs` | 自检 `--memtest`（内存 6 断言，仅 Debug 构建） |
 | `wpf/LaunchDeck.App/App.MigrateTest.cs` | 迁移自检 `--migratetest`（N1/N2/N2b/N3） |
 | `installer/` | Inno Setup 脚本 + 简体中文语言包 + 绿色版说明模板 |
 | `tools/build-release.ps1` | 一键发版（publish → zip → Setup） |

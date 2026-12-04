@@ -16,6 +16,31 @@ internal static class NativeMethods
     public const uint VK_TAB = 0x09;
     public const uint VK_SPACE = 0x20;
 
+    // ---------- 内存 ----------
+
+    /// <summary>v2.7.1（E-05）：把工作集交还系统（等价任务管理器里"清空工作集"）。
+    /// 传 -1 / -1 由系统决定大小；只在后台空闲时调用一次，避免唤起瞬间大量缺页。</summary>
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool SetProcessWorkingSetSize(
+        IntPtr hProcess, IntPtr dwMinimumWorkingSetSize, IntPtr dwMaximumWorkingSetSize);
+
+    /// <summary>配合 SetProcessWorkingSetSize 的 -1 语义（(SIZE_T)-1）</summary>
+    public static readonly IntPtr WorkingSetDefault = new(-1);
+
+    /// <summary>v2.7.1：清空工作集；失败只返回 false，调用方记日志不抛。
+    /// 传 -1/-1 会"能清多少清多少"（实测 WS 334MB→20MB），但下次唤起要软缺页 +12ms；
+    /// 传一个下限则保留这段常驻页，软缺页少一半 —— 本版用后者（64MB 下限）。</summary>
+    public static bool TrimWorkingSet(IntPtr hProcess, long minBytes = 0, long maxBytes = 0)
+    {
+        try
+        {
+            if (minBytes <= 0 && maxBytes <= 0)
+                return SetProcessWorkingSetSize(hProcess, WorkingSetDefault, WorkingSetDefault);
+            return SetProcessWorkingSetSize(hProcess, new IntPtr(minBytes), new IntPtr(maxBytes));
+        }
+        catch { return false; }
+    }
+
     // ---------- 窗口消息（DPI/显示器变化、鼠标） ----------
     public const int WM_DPICHANGED = 0x02E0;
     public const int WM_DISPLAYCHANGE = 0x007E;

@@ -11,7 +11,7 @@ namespace LaunchDeck;
 /// 覆盖方案 v1.0 里能脱离界面验证的验收口径：
 ///   V1/V2/V3 → 任意分辨率下，滑杆能停的每个值主网格都画得出来（列宽密度 ≤ 56%、行距放得下图标 + 标签）
 ///   V4       → 老配置越界值被收口（ClampIcon / MaxCols / MaxRows）
-///   V5/V6    → 背景档位与模糊强度迁移（4 档 → 2 档、不透明度 → 三档）
+///   V5/V6    → 背景档位与模糊强度迁移（4 档 → 2 档、不透明度 → 两档；v2.7.0 删「关闭」）
 ///   V7       → 扫描间隔字段保留、界面语义改成开关
 ///   V9       → 来源开关映射与"关掉某类来源"的过滤真的生效（走真实扫描，只读文件系统）
 /// v2.6.2 补 G1~G3：同一组「列×行×图标」，自动档与手动档的几何必须逐位相等
@@ -145,17 +145,35 @@ public partial class App
             ConfigMigration.Apply(light);
             Check("L6c 纯色浅色 → 纯色", light.BackgroundMode == "solid", $"→ {light.BackgroundMode}");
 
-            // ---------- L7：模糊强度三档 ----------
+            // ---------- L7：模糊强度两档（v2.7.0 删「关闭」） ----------
             var alphaCases = new (int In, int Expect)[]
             {
-                (0, 0), (7, 0), (12, 20), (20, 20), (33, 45), (45, 45), (63, 45), (100, 45)
+                (0, 20), (7, 20), (12, 20), (20, 20), (32, 20), (33, 45), (45, 45), (63, 45), (100, 45)
             };
             var badAlpha = alphaCases
                 .Where(c => ConfigMigration.SnapOverlayAlpha(c.In) != c.Expect)
                 .Select(c => $"{c.In}%→{ConfigMigration.SnapOverlayAlpha(c.In)}%（期望 {c.Expect}%）")
                 .ToList();
-            Check("L7 不透明度取最近档", badAlpha.Count == 0,
-                badAlpha.Count == 0 ? "8 个取样全对（0/20/45 三档）" : string.Join("；", badAlpha));
+            Check("L7a 不透明度取最近档（两档 20/45）", badAlpha.Count == 0,
+                badAlpha.Count == 0 ? "9 个取样全对（0 也收到 20，无「关闭」档）" : string.Join("；", badAlpha));
+
+            // 老配置 0（原「关闭」档）→ 静默升到 20，且不再出现"关闭"这种说法
+            var oldOff = new AppConfig { OverlayAlpha = 0 };
+            var offNotes = ConfigMigration.Apply(oldOff);
+            Check("L7b 老配置 0 → 20 静默迁移", oldOff.OverlayAlpha == ConfigMigration.AlphaMin,
+                $"→ {oldOff.OverlayAlpha}%（{string.Join("；", offNotes)}）");
+
+            Check("L7c 档位常量只剩 20/45", ConfigMigration.AlphaStops.Length == 2
+                && ConfigMigration.AlphaStops[0] == 20 && ConfigMigration.AlphaStops[1] == 45,
+                string.Join("/", ConfigMigration.AlphaStops));
+
+            // 渲染层下限：配置被手工改回 0 也必须按 20 画（M-04）
+            Check("L7d 渲染层下限 20（手工改 0 按 20 渲染）",
+                EffectiveOverlayAlpha(0) == 20 && EffectiveOverlayAlpha(7) == 20
+                && EffectiveOverlayAlpha(20) == 20 && EffectiveOverlayAlpha(45) == 45
+                && EffectiveOverlayAlpha(100) == 100,
+                $"0→{EffectiveOverlayAlpha(0)} 7→{EffectiveOverlayAlpha(7)} "
+                + $"20→{EffectiveOverlayAlpha(20)} 45→{EffectiveOverlayAlpha(45)} 100→{EffectiveOverlayAlpha(100)}");
 
             // ---------- L8：来源开关映射与"关掉了哪些" ----------
             var cfgAll = new AppConfig();
