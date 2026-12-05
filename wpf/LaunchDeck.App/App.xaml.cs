@@ -84,6 +84,8 @@ public partial class App : Application
     public static bool DiffStartup { get; private set; }
     /// <summary>诊断开关：--search=&lt;词&gt; 扫描后进入搜索模式填入该词</summary>
     public static string? SearchTestSpec { get; private set; }
+    /// <summary>诊断开关（DEBUG）：--lang=en 强制界面语言，用来截图核验英文布局</summary>
+    public static string? LangOverride { get; private set; }
     /// <summary>诊断开关：--settings 启动后自动打开设置窗口</summary>
     public static bool SettingsTest { get; private set; }
     /// <summary>诊断开关：--combotest 与 --settings 同用，自动展开「通用」页的热键下拉（截 Popup 皮肤用）</summary>
@@ -128,6 +130,12 @@ public partial class App : Application
     public static bool MemTest { get; private set; }
     public static int MemTestSettle { get; private set; } = 30;
 
+    /// <summary>v2.8.0（A-16）：动效自检（--animetest）—— 时长/峰值/降级/无位图缓存</summary>
+    public static bool AnimeTest { get; private set; }
+
+    /// <summary>v2.9.0（I-07）：多语言自检（--langtest）—— key 对齐/占位符/英文无中文</summary>
+    public static bool LangTest { get; private set; }
+
     /// <summary>诊断：--updateurl=&lt;url&gt; 把「检查更新」指向本地桩，用来验收「有新版本」的界面态。
     /// 仅 Debug 编译会赋值，发布版恒为 null。</summary>
     public static string? UpdateApiOverride { get; private set; }
@@ -169,7 +177,9 @@ public partial class App : Application
     /// <summary>v2.4.0：本次启动的数据迁移结果（设置页「关于」里展示；正常迁移成功则不打扰用户）</summary>
     public static string? MigrateNote { get; private set; }
 
-    /// <summary>自检类开关（需要独立互斥名，避免被正式实例"吃"掉）</summary>
+#if DEBUG
+    /// <summary>自检类开关（需要独立互斥名，避免被正式实例"吃"掉）。
+    /// 整段只在 Debug 编 —— 发布版连这些参数字符串都不该出现（v2.9.0 复核时查出过）。</summary>
     private static readonly string[] SelfTestArgs =
     {
         "--bgtest", "--fonttest", "--v204test", "--uxtest", "--edgetest", "--layouttest",
@@ -177,6 +187,8 @@ public partial class App : Application
         "--updatetest",
         "--v260test",
         "--memtest",
+        "--animetest",
+        "--langtest",
         "--menutest", "--fpstest", "--pagetest", "--zonetest", "--fliptest", "--searchperf",
         "--droptest", "--mergetest", "--dragtest", "--wheeltest", "--wiggle", "--probe",
         "--combotest",
@@ -187,8 +199,15 @@ public partial class App : Application
         SelfTestArgs.Any(f => a.Equals(f, StringComparison.OrdinalIgnoreCase))
         // 带值的诊断开关（--updateurl=...）也要走独立互斥名，否则会被正在运行的正式实例吃掉
         || a.StartsWith("--updateurl=", StringComparison.OrdinalIgnoreCase)
+        || a.StartsWith("--memtest=", StringComparison.OrdinalIgnoreCase)   // BUG-22：--memtest=15 曾被吞
+        || a.StartsWith("--animetest=", StringComparison.OrdinalIgnoreCase)
+        || a.StartsWith("--lang=", StringComparison.OrdinalIgnoreCase)
         || a.StartsWith("--settingspage=", StringComparison.OrdinalIgnoreCase)
         || a.StartsWith("--settingsact=", StringComparison.OrdinalIgnoreCase);
+#else
+    /// <summary>发布版没有任何诊断实例：所有参数一律走正式单实例逻辑</summary>
+    private static bool IsSelfTestArg(string a) => false;
+#endif
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -283,6 +302,14 @@ public partial class App : Application
             Shutdown();
             return;
         }
+
+        // v2.9.0（I-07）：多语言自检（纯字典，不建窗口）
+        if (LangTest)
+        {
+            RunLangTest();
+            Shutdown();
+            return;
+        }
 #endif
 
         // v2.4.0：改名后首次启动把老数据（布局/文件夹/隐藏表/配置/图标缓存）整目录搬过来。
@@ -297,6 +324,15 @@ public partial class App : Application
 
         // FR-60：config.json 加载；损坏自动备份重建（EX-07）
         Config = ConfigStore.Load(out var corrupted);
+
+        // v2.9.0（I-05）：界面语言要在建任何窗口之前定下来，否则窗口会先按中文布局一次再重刷。
+        // 老配置没有这个字段 → "system"，跟随系统，不弹窗、不改任何其他设置。
+#if DEBUG
+        Loc.Init(LangOverride ?? Config.Language);
+#else
+        Loc.Init(Config.Language);
+#endif
+        Log($"[i18n] 界面语言：选择 {Config.Language ?? "(空)"} / 生效 {Loc.Current}");
         // v2.6.0（方案 §3/§5）：删掉的控件对应字段保留不删、静默迁移默认值，
         // 避免老用户升级后配置错乱（详见 MigrateConfigV260）
         MigrateConfigV260();
@@ -343,18 +379,24 @@ public partial class App : Application
         {
             _ = _window.RunMemTestAsync(MemTestSettle);
         }
+
+        // v2.8.0（A-16）：动效自检（时长/峰值/降级/无位图缓存 + 挂载耗时）
+        if (AnimeTest)
+        {
+            _ = _window.RunAnimeTestAsync();
+        }
 #endif
 
         if (corrupted)
         {
-            Balloon("配置文件已损坏，已备份为 config.json.corrupt 并恢复默认设置。", ToolTipIcon.Warning);
+            Balloon(Loc.T("Balloon.ConfigCorrupt"), ToolTipIcon.Warning);
         }
 
         _ = LayoutStore.LoadHidden(out var hiddenReset);
         if (hiddenReset)
         {
             // BUG-011：隐藏表损坏 → 已备份，按空表运行并提示一次
-            Balloon("隐藏列表文件已损坏，已备份为 hidden.json.corrupt；隐藏记录已重置。", ToolTipIcon.Warning);
+            Balloon(Loc.T("Balloon.HiddenCorrupt"), ToolTipIcon.Warning);
         }
 
         if (!BlankMode)
@@ -464,6 +506,8 @@ public partial class App : Application
         // v2.7.1（E-03）：内存自检；--memtest=10 可缩短静置（默认 30s × 3）
         MemTest = Has("--memtest") || args.Any(a => a.StartsWith("--memtest=", StringComparison.OrdinalIgnoreCase));
         if (Value("--memtest=") is { Length: > 0 } mt && int.TryParse(mt, out var mtSec)) MemTestSettle = mtSec;
+        AnimeTest = Has("--animetest");
+        LangTest = Has("--langtest");
         UpdateApiOverride = Value("--updateurl=");
         UxTest = Has("--uxtest");
         EdgeTest = Has("--edgetest");
@@ -476,6 +520,7 @@ public partial class App : Application
         BgTest = Has("--bgtest");
         FontTest = Has("--fonttest");
         BgTestOut = Value("--bgout=");
+        LangOverride = Value("--lang=");
 
         bool Has(string flag) => args.Any(a => a.Equals(flag, StringComparison.OrdinalIgnoreCase));
         string? Value(string prefix) => args
@@ -496,7 +541,7 @@ public partial class App : Application
             try
             {
                 MessageBox.Show(
-                    "一瞬遇到无法恢复的错误，即将退出。\n诊断文件已写入：\n" + DataDir,
+                    Loc.F("Dialog.Fatal", DataDir),
                     AppPaths.DisplayName, MessageBoxButton.OK, MessageBoxImage.Error);
             }
             catch
@@ -529,17 +574,42 @@ public partial class App : Application
 
     private void SetupTray(bool silent)
     {
+        _tray = new NotifyIcon
+        {
+            Icon = LoadTrayIcon(),
+            Visible = true,
+            Text = TrayTooltip(),
+            ContextMenuStrip = BuildTrayMenu()
+        };
+        _tray.DoubleClick += (_, _) => _window?.ToggleGrid();
+        Loc.Changed += OnLanguageSwitched;
+
+        // BUG-004：自启路径不弹任何气泡（改为 tooltip 已足够）
+        if (!silent)
+        {
+            Balloon(Loc.F("Tray.ReadyBody", _window?.CurrentHotkey ?? Loc.T("Tray.HotkeyUnknown")),
+                ToolTipIcon.Info, Loc.T("Tray.Ready"));
+        }
+    }
+
+    private string TrayTooltip()
+        => Loc.F("Tray.Tooltip", AppPaths.DisplayName,
+            _window?.CurrentHotkey ?? Loc.T("Tray.HotkeyUnknown"));
+
+    /// <summary>v2.9.0：托盘菜单是 WinForms 控件，不吃 ResourceDictionary，换语言只能整张重建。</summary>
+    private ContextMenuStrip BuildTrayMenu()
+    {
         var menu = new ContextMenuStrip();
         // BUG-022：托盘菜单按可见状态切换显示/隐藏
-        menu.Items.Add("唤起 / 隐藏网格", null, (_, _) => _window?.ToggleGrid());
-        var hotkeyItem = new ToolStripMenuItem($"热键：{_window?.CurrentHotkey ?? "(未知)"}")
+        menu.Items.Add(Loc.T("Tray.ShowHide"), null, (_, _) => _window?.ToggleGrid());
+        menu.Items.Add(new ToolStripMenuItem(
+            Loc.F("Tray.Hotkey", _window?.CurrentHotkey ?? Loc.T("Tray.HotkeyUnknown")))
         {
             Enabled = false
-        };
-        menu.Items.Add(hotkeyItem);
+        });
 
         // FR-60：开机自启托盘开关
-        var autoStartItem = new ToolStripMenuItem("开机自启")
+        var autoStartItem = new ToolStripMenuItem(Loc.T("Tray.AutoStart"))
         {
             Checked = Config.AutoStart,
             CheckOnClick = true
@@ -548,28 +618,33 @@ public partial class App : Application
         {
             Config.AutoStart = autoStartItem.Checked;
             SetAutoStart(autoStartItem.Checked);
-            if (!ConfigStore.Save(Config)) Balloon("设置未能保存，请检查磁盘权限。", ToolTipIcon.Warning);
+            if (!ConfigStore.Save(Config)) Balloon(Loc.T("Balloon.SaveFailed"), ToolTipIcon.Warning);
         };
         menu.Items.Add(autoStartItem);
 
-        menu.Items.Add("设置…", null, (_, _) => OpenSettings());
-        menu.Items.Add("重新扫描", null, (_, _) => _ = _window?.ScanAsync());
+        menu.Items.Add(Loc.T("Tray.Settings"), null, (_, _) => OpenSettings());
+        menu.Items.Add(Loc.T("Tray.Rescan"), null, (_, _) => _ = _window?.ScanAsync());
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("退出", null, (_, _) => ExitApp());
+        menu.Items.Add(Loc.T("Tray.Exit"), null, (_, _) => ExitApp());
+        return menu;
+    }
 
-        _tray = new NotifyIcon
+    private void OnLanguageSwitched()
+    {
+        try
         {
-            Icon = LoadTrayIcon(),
-            Visible = true,
-            Text = $"{AppPaths.DisplayName}　·　{_window?.CurrentHotkey ?? "热键未知"}",
-            ContextMenuStrip = menu
-        };
-        _tray.DoubleClick += (_, _) => _window?.ToggleGrid();
-
-        // BUG-004：自启路径不弹任何气泡（改为 tooltip 已足够）
-        if (!silent)
+            if (_tray is not null)
+            {
+                var old = _tray.ContextMenuStrip;
+                _tray.ContextMenuStrip = BuildTrayMenu();
+                old?.Dispose();
+                _tray.Text = TrayTooltip();
+            }
+            if (_settings is { IsLoaded: true }) _settings.Activate();
+        }
+        catch (Exception ex)
         {
-            Balloon($"唤起热键：{_window?.CurrentHotkey ?? "未知"}\n也可以双击托盘图标唤起", ToolTipIcon.Info, "一瞬 已就绪");
+            Log("!! [i18n] 托盘菜单重建失败: " + ex.Message);
         }
     }
 
@@ -591,7 +666,7 @@ public partial class App : Application
     {
         if (_balloonShown) return;
         _balloonShown = true;
-        Balloon("设置未能保存，请检查磁盘权限或磁盘空间。", ToolTipIcon.Warning);
+        Balloon(Loc.T("Balloon.SaveFailed"), ToolTipIcon.Warning);
     }
 
     /// <summary>BUG-071：设置窗口是否打开。主窗口失去激活时据此跳过自动隐藏，
@@ -626,7 +701,7 @@ public partial class App : Application
         catch (Exception ex)
         {
             Log($"!! [设置] 打开失败: {ex}");
-            MessageBox.Show("设置窗口打开失败：" + ex.Message, AppPaths.DisplayName);
+            MessageBox.Show(Loc.F("Main.Toast.SettingsFail", ex.Message), AppPaths.DisplayName);
         }
     }
 
@@ -647,6 +722,17 @@ public partial class App : Application
                 {
                     var ok = win.InvokeFirstRowRestore();
                     Log($"[诊断] settingsact=restoreone → {(ok ? "PASS 已触发首行恢复" : "FAIL 未找到行内按钮")}");
+                }
+                else if (SettingsAct == "langen")
+                {
+                    var ok = win.SwitchLanguage(Loc.Parse("en"));
+                    Log($"[诊断] settingsact=langen → {(ok ? "PASS 已切到英文" : "FAIL 未找到语言下拉")}");
+                    LogFile.Flush();   // 诊断实例可能被强杀，别让结论留在缓冲区里
+                }
+                else if (SettingsAct == "langzh")
+                {
+                    var ok = win.SwitchLanguage(Loc.Parse("zh"));
+                    Log($"[诊断] settingsact=langzh → {(ok ? "PASS 已切回中文" : "FAIL 未找到语言下拉")}");
                 }
             }
             catch (Exception ex)
@@ -693,7 +779,7 @@ public partial class App : Application
         _ = _window.ScanAsync();
 
         old?.Close();
-        if (_tray is not null) _tray.Text = $"{AppPaths.DisplayName}　·　{_window.CurrentHotkey}";
+        if (_tray is not null) _tray.Text = TrayTooltip();
         Log($"[设置] 背景档位切换 → 选择 {choice} / 实际 {resolved}（窗口已重建，配置保留）");
 
         // 换档要重建窗口，设置窗会一起关掉；用户本来就在改设置，改完自动回到设置页

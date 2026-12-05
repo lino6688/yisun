@@ -22,7 +22,7 @@ public partial class MainWindow : Window
 {
     private const int HotkeyId = 0x4C44;
     /// <summary>实际注册成功的热键（供托盘菜单显示）</summary>
-    public string CurrentHotkey { get; private set; } = "(未注册)";
+    public string CurrentHotkey { get; private set; } = Loc.T("Common.NotRegistered");
 
     /// <summary>当前网格条目数（设置页统计展示用，含文件夹条目，不含空位）</summary>
     public int EntryCount => _all.Count;
@@ -142,7 +142,7 @@ public partial class MainWindow : Window
     private bool _edgeInside;        // 当前是否在边缘区内（用于判定"刚进入"）
     private bool _edgeArmed = true;  // 这次停留只翻一页，离开边缘后重新武装
     private bool _dragPageChanged;  // 本次拖拽期间发生过边缘翻页
-    private string StatusTail = "扫描中…";
+    private string StatusTail = Loc.T("Main.Status.Scanning");
 
     // ---------------- FR-20 wiggle / FR-21 拖拽建文件夹状态 ----------------
     private bool _wiggleMode;
@@ -362,6 +362,9 @@ public partial class MainWindow : Window
         // FR-65：--fps 探针只在显式开启时挂 Rendering 事件（不带参数零开销）
         if (App.FpsProbe) StartFpsProbe();
 
+        // v2.9.0（I-02）：设置页换语言后，状态条这类"代码拼出来"的文本要跟着刷新
+        Loc.Changed += OnLanguageSwitched;
+
 #if DEBUG
         LogMotionTokenChanges(); // PRD 第十章 motion_token_change
 #endif
@@ -487,7 +490,7 @@ public partial class MainWindow : Window
             var fps = _fpsFrames / Math.Max(0.001, (now - _fpsWindowStart).TotalSeconds);
             _fpsFrames = 0;
             _fpsWindowStart = now;
-            FpsText.Text = $"{fps,5:F1} fps · Tier {tier} · {(AllowsTransparency ? "软件渲染" : App.BackgroundMode)}";
+            FpsText.Text = Loc.F("Main.Fps.Line", fps, tier, AllowsTransparency ? Loc.T("Main.Fps.Software") : App.BackgroundMode);
             if (now < _fpsNextSample) return;
 
             _fpsNextSample = now.AddSeconds(5);
@@ -848,7 +851,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        CurrentHotkey = "(未注册)";
+        CurrentHotkey = Loc.T("Common.NotRegistered");
         LogLaunch("   [热键] 全部候选注册失败，只能通过托盘唤起");
     }
 
@@ -1260,20 +1263,12 @@ public partial class MainWindow : Window
         // 单一 Loaded 时机不可靠：DWM 在窗口首帧合成前设置的背板会被丢弃，等真正合成完成才生效
         if (wasHidden) ScheduleBackdropRefresh();
 
-        // 设计稿动效：唤起淡入（opacity 0→1 + scale .96→1，ease-out-quart）；FR-67：唤起保持 180ms
-        MarkScene("wake"); // NFR-11：唤起场景单独取样
-        var showDur = TimeSpan.FromMilliseconds(_reduceMotion ? 80 : DesignTokens.MotionWake);
-        Root.BeginAnimation(OpacityProperty, null);
-        Root.Opacity = 0;
-        Root.RenderTransformOrigin = new System.Windows.Point(0.5, 0.5);
-        var riseT = new ScaleTransform(0.96, 0.96);
-        Root.RenderTransform = riseT;
-        var showEase = new QuarticEase { EasingMode = EasingMode.EaseOut };
+        // v2.8.0（A-10/A-11）：唤起 = 淡入 180ms + 轻微弹性缩放 + 图标按行错峰（见 MainWindow.Motion.cs）。
         // 注意：整窗不挂 BitmapCache —— 全屏位图（2880×1920 ≈ 22MB）光栅化本身就可能吃掉一帧，
-        // 且与 NFR-12（内存 ≤100MB）冲突。唤醒只需 180ms 的 opacity + scale，交给 GPU 合成即可。
-        Root.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, showDur) { EasingFunction = showEase });
-        riseT.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.96, 1.0, showDur) { EasingFunction = showEase });
-        riseT.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.96, 1.0, showDur) { EasingFunction = showEase });
+        // 且与 NFR-12 冲突。唤醒只需 opacity + scale，交给 GPU 合成即可（A-15）。
+        MarkScene("wake"); // NFR-11：唤起场景单独取样
+        PlayWakeMotion();
+        if (wasHidden) PlayStagger(ActivePage);
 
         // FR-11 / BUG-070：每次唤起都做一次差量扫描（10s 去抖），卸载/新装的应用立刻同步。
         // 原来只在"距上次扫描超过重扫间隔（默认 10 分钟）"才扫，用户卸载后马上打开看不到变化。
@@ -1446,19 +1441,13 @@ public partial class MainWindow : Window
 
     private bool _hideAnimating;
 
-    /// <summary>设计稿动效：网格隐藏 120ms 淡出（ease-out-quart），完成后真正 Hide 并归还焦点</summary>
+    /// <summary>设计稿动效：网格隐藏 120ms 淡出（ease-out-quart），完成后真正 Hide 并归还焦点。
+    /// v2.8.0（A-12）：叠加 1 → 0.985 的轻微缩小，总时长仍守 120ms。</summary>
     private void HideAnimated()
     {
         if (!IsVisible || _hideAnimating) return;
         _hideAnimating = true;
-
-        var ms = _reduceMotion ? 80 : DesignTokens.MotionHide; // FR-67：隐藏保持 120ms 不变
-        var fade = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(MotionMs(ms)))
-        {
-            EasingFunction = new QuarticEase { EasingMode = EasingMode.EaseIn }
-        };
-        fade.Completed += (_, _) => FinishHide();
-        Root.BeginAnimation(OpacityProperty, fade);
+        PlayHideMotion(FinishHide);
     }
 
     /// <summary>BUG-002：全屏应用切入前台时立即隐藏（跳过动画，避免残留在全屏画面上）</summary>
@@ -1628,8 +1617,16 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        Loc.Changed -= OnLanguageSwitched;   // v2.9.0：换背景档会重建窗口，旧窗口不能继续响应
         UninstallMouseHook(); // BUG-001：窗口销毁前摘钩子，避免回调打到已关闭窗口
         base.OnClosed(e);
+    }
+
+    /// <summary>v2.9.0（I-02）：XAML 侧由 DynamicResource 自己重绘，这里补一次状态条这类拼出来的文本。</summary>
+    private void OnLanguageSwitched()
+    {
+        try { RefreshStatus(); }
+        catch (Exception ex) { LogLaunch("!! [i18n] 主窗文案刷新失败: " + ex.Message); }
     }
 
     private void OnPreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
@@ -2634,7 +2631,7 @@ public partial class MainWindow : Window
         // BUG-038：部分扫描来源不可用时如实提示（不再悄悄少收应用）
         if (_failedSources.Count > 0)
         {
-            var tip = "部分扫描来源不可用：" + string.Join("；", _failedSources.Take(3));
+            var tip = Loc.F("Main.Toast.PartialSources", string.Join(Loc.T("Common.Sep"), _failedSources.Take(3)));
             EmptyState.ToolTip = tip;
             StatusText.ToolTip = tip;
             if (_all.Count == 0)
@@ -2645,9 +2642,9 @@ public partial class MainWindow : Window
             }
         }
         if (View.Count == 0 && !_searchMode) return;
-        var tail = App.NoIconMode ? "（--noicon 跳过图标）" : StatusTail;
-        var scope = _searchMode ? $"搜索中：{View.Count} 个结果 · " : "";
-        StatusText.Text = $"{scope}共 {_all.Count} 个条目 · 第 {_currentPage + 1}/{_pageCount} 页 · {tail}";
+        var tail = App.NoIconMode ? Loc.T("Main.Status.NoIcon") : StatusTail;
+        var scope = _searchMode ? Loc.F("Main.Status.Searching", View.Count) : "";
+        StatusText.Text = scope + Loc.F("Main.Status", _all.Count, _currentPage + 1, _pageCount, tail);
     }
 
     /// <summary>重排后立即就地刷新双面板（不带动画），避免残影与半页</summary>
@@ -5426,7 +5423,7 @@ public partial class MainWindow : Window
         {
             Kind = "folder",
             Target = "",
-            Name = "未命名文件夹",
+            Name = Loc.T("Main.Folder.Untitled"),
             Members = new List<AppEntry> { target, dragged }
         };
         _all.RemoveAt(idx);
@@ -5649,7 +5646,7 @@ public partial class MainWindow : Window
             {
                 // 多结果：焦点挂到第一个结果上，等用户用方向键/鼠标挑选
                 SetTileFocus(View[0]);
-                ShowToast($"共 {View.Count} 个结果，方向键选择后回车", 2200);
+                ShowToast(Loc.F("Main.Toast.Results", View.Count), 2200);
                 LogLaunch($"[搜索] 多结果（{View.Count}），回车不启动");
             }
             else
@@ -6127,7 +6124,7 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             LogLaunch($"!! [菜单] 打开文件位置失败: {ex.GetType().Name} {ex.Message}");
-            ShowToast("无法打开文件位置", 2000);
+            ShowToast(Loc.T("Main.Toast.LocateFail"), 2000);
         }
     }
 
@@ -6866,7 +6863,7 @@ public partial class MainWindow : Window
             var reason = ex is System.ComponentModel.Win32Exception w32 && w32.NativeErrorCode == 1223
                 ? "启动被取消（需要管理员权限）"
                 : ex.Message;
-            ShowToast($"启动失败：{entry.Name} — {reason}", 2400);
+            ShowToast(Loc.F("Main.Toast.LaunchFail", entry.Name, reason), 2400);
             HideAnimated();
         }
     }
@@ -6949,15 +6946,15 @@ public partial class MainWindow : Window
         try
         {
             RefreshStatus(); // D-04：扫描期间显示"正在扫描应用…"，不再提前弹出空态
-            StatusTail = "扫描中…";
-            StatusText.Text = "扫描中…";
+            StatusTail = Loc.T("Main.Status.Scanning");
+            StatusText.Text = StatusTail;
 
             var scan = await ScanWithRetryAsync();
             if (scan is null)
             {
-                StatusTail = "扫描失败";
+                StatusTail = Loc.T("Main.Status.ScanFail");
                 RefreshStatus();
-                ShowToast("扫描失败，请稍后在设置 → 帮助与诊断查看日志", 2600);
+                ShowToast(Loc.T("Main.Toast.ScanFail"), 2600);
                 LogLaunch("!! [扫描] 两次尝试均失败，保留现有网格");
                 return;
             }
@@ -6985,7 +6982,7 @@ public partial class MainWindow : Window
             ResyncAllOrder(); // _all 跟随真实格位顺序（空位剔除）
             _currentPage = 0;
             ComputeLayout(force: true);
-            StatusTail = $"扫描 {scanMs}ms · 图标加载中…";
+            StatusTail = Loc.F("Main.Status.ScanningIcons", scanMs);
             RefreshStatus();
 
             if (App.NoIconMode)
@@ -7017,9 +7014,9 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             LogLaunch($"!! [扫描] 未预期异常: {ex.GetType().Name} {ex.Message}");
-            StatusTail = "扫描失败";
+            StatusTail = Loc.T("Main.Status.ScanFail");
             RefreshStatus();
-            ShowToast("扫描失败：" + ex.Message, 2600);
+            ShowToast(Loc.F("Main.Toast.ScanException", ex.Message), 2600);
         }
         finally
         {

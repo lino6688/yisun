@@ -40,7 +40,13 @@ public partial class SettingsWindow : Window
         Loaded += (_, _) => ShowClampNoteOnce();
         // v2.6.0：主网格重排后实况条立刻刷新（列/行/图标是真实生效值）
         _main.LayoutChanged += OnMainLayoutChanged;
-        Closed += (_, _) => _main.LayoutChanged -= OnMainLayoutChanged;
+        // v2.9.0（I-02）：换语言 → 布局资源由 DynamicResource 自动重绘，C# 侧文本在这里补一次
+        Loc.Changed += OnLanguageSwitched;
+        Closed += (_, _) =>
+        {
+            _main.LayoutChanged -= OnMainLayoutChanged;
+            Loc.Changed -= OnLanguageSwitched;
+        };
         SourceInitialized += (_, _) => ApplyDarkTitleBar();
         // 个别系统首次 NC 绘制会把深色标志冲掉，窗口真出来后再补一次
         ContentRendered += (_, _) => ApplyDarkTitleBar();
@@ -109,6 +115,19 @@ public partial class SettingsWindow : Window
 
     private static bool IsWindows11 => Environment.OSVersion.Version.Build >= 22000;
 
+    /// <summary>诊断用（--settingsact=langen）：真的去改语言下拉，走一遍用户路径，用来验证"即时生效"。</summary>
+    public bool SwitchLanguage(UiLang lang)
+    {
+        var tag = Loc.ToCfg(lang);
+        foreach (var item in LanguageBox.Items.OfType<ComboBoxItem>())
+        {
+            if (!string.Equals(item.Tag as string, tag, StringComparison.Ordinal)) continue;
+            LanguageBox.SelectedItem = item;   // 触发 SelectionChanged → 落盘 + Loc.SetChoice
+            return true;
+        }
+        return false;
+    }
+
     /// <summary>诊断用：直接切到指定页签（0 通用 / 1 外观 / 2 行为 / 3 隐藏 / 4 帮助 / 5 赞助 / 6 关于）</summary>
     public void SelectPane(int index)
     {
@@ -120,6 +139,7 @@ public partial class SettingsWindow : Window
         var cfg = App.Config;
 
         SelectByTag(HotkeyBox, cfg.Hotkey);
+        SelectByTag(LanguageBox, Loc.ToCfg(Loc.Choice));
         LoadGridSliders(cfg);
         UpdateLiveLayout();
         SelectByTag(HotCornerPosBox, cfg.HotCornerPosition);
@@ -147,25 +167,65 @@ public partial class SettingsWindow : Window
         HotCornerToggleCheck.IsChecked = cfg.HotCornerToggle;
 
         HotkeyEffective.Text = _main.CurrentHotkey;
-        AboutVersion.Text = $"一瞬 Yisun v{GetVersion()}　·　.NET {Environment.Version}　·　"
-            + (IsWindows11 ? "Windows 11" : "Windows 10");
-        AboutSlogan.Text = "一瞬之间，应用已开";
-        ApplyLinkAvailability();
-        UpdateStatusText.Text = $"当前版本 v{GetVersion()}。手动检查，不后台轮询，不自动下载安装。";
-        if (!string.IsNullOrWhiteSpace(App.MigrateNote))
-        {
-            // v2.4.0：老版本数据迁移失败时才提示（成功不打扰），给出可操作信息
-            AboutMigrate.Text = "数据迁移提示：" + App.MigrateNote
-                + "\n如布局丢失，可把 %APPDATA%\\LaunchDeck 里的文件手动复制到 "
-                + AppPaths.Root + " 后重启。";
-            AboutMigrate.Visibility = Visibility.Visible;
-        }
-        AboutConfig.Text = $"配置文件：{Path.Combine(DataDir, "config.json")}";
-        AboutLog.Text = $"诊断日志：{Path.Combine(DataDir, "launch.log")}";
-        DiagHint.Text = "导出包内含脱敏日志与配置（应用路径以哈希代替），可直接发给开发排查；不含任何个人文件。";
+        RefreshTexts();
 
         _loading = false;
     }
+
+    /// <summary>
+    /// v2.9.0（I-02/I-04）：把所有"由代码拼出来的可见文本"集中刷一遍。
+    /// XAML 里写死的那部分靠 DynamicResource 自己重绘，这里只管 C# 侧——
+    /// 打开设置时调一次，切语言时再调一次，两个入口共用同一段代码，不会漏项。
+    /// </summary>
+    private void RefreshTexts()
+    {
+        if (LanguageBox is null) return;
+
+        AboutVersion.Text = Loc.F("Set.About.Version", GetVersion(), Environment.Version,
+            IsWindows11 ? "Windows 11" : "Windows 10");
+        AboutSlogan.Text = Loc.T("Set.About.Slogan");
+        UpdateStatusText.Text = Loc.F("Set.About.UpdateStatus", GetVersion());
+        if (_pendingTag is not null)
+        {
+            UpdateStatusText.Text = Loc.F("Set.Update.Newer", _pendingTag, GetVersion());
+            CheckUpdateBtn.Content = Loc.T("Set.Update.GoDownload");
+        }
+        AboutConfig.Text = Loc.F("Set.About.ConfigPath", Path.Combine(DataDir, "config.json"));
+        AboutLog.Text = Loc.F("Set.About.LogPath", Path.Combine(DataDir, "launch.log"));
+        DiagHint.Text = Loc.T("Set.Help.DiagHint");
+
+        if (!string.IsNullOrWhiteSpace(App.MigrateNote))
+        {
+            AboutMigrate.Text = Loc.F("Set.Migrate.Note", App.MigrateNote, AppPaths.Root);
+            AboutMigrate.Visibility = Visibility.Visible;
+        }
+
+        ApplyLinkAvailability();
+        UpdateBackgroundNote();
+        UpdateSourceHint();
+        UpdateLiveLayout();
+        ApplySliderLimits();
+        ReloadHelpPane();
+        if (NavList.SelectedIndex == 3) _ = ReloadHiddenListAsync();
+    }
+
+    /// <summary>语言下拉：落盘 → 换字典 → 通知其它窗口刷新 C# 文本</summary>
+    private void OnLanguageChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading) return;
+        var tag = (LanguageBox.SelectedItem as ComboBoxItem)?.Tag as string ?? Loc.CfgSystem;
+        var choice = Loc.Parse(tag);
+        App.Config.Language = Loc.ToCfg(choice);
+        if (!ConfigStore.Save(App.Config))
+        {
+            (System.Windows.Application.Current as App)?.NotifySaveFailed();
+        }
+        Loc.SetChoice(choice);       // DynamicResource 立即重绘；Changed 事件让主窗/托盘跟上
+        App.Log($"[i18n] 用户切换界面语言 → {Loc.ToCfg(choice)}（生效 {Loc.Current}）");
+        ShowToast(Loc.T("Toast.LanguageChanged"));
+    }
+
+    private void OnLanguageSwitched() => RefreshTexts();
 
     /// <summary>v2.6.0（方案 §3.1）：背景只剩「毛玻璃 / 纯色」两档，
     /// 模糊材质来源整项删除；v2.6.1 起固定为「桌面快照」（抓屏自模糊）。</summary>
@@ -174,10 +234,8 @@ public partial class SettingsWindow : Window
         var mode = (BackgroundBox.SelectedItem as ComboBoxItem)?.Tag as string ?? "acrylic";
         BackgroundNote.Text = mode switch
         {
-            "solid" => "纯色背景 #141A20，不显示桌面；标题与图标保持浅色。",
-            _ => IsWindows11
-                ? "唤起时抓一张当前桌面、模糊后压一层深色，图标与文字始终清楚；模糊强度在下面单独调。切换后会重建一次窗口。"
-                : "当前系统（Windows 10）没有系统亚克力，会用模糊桌面代替，观感基本一致。切换后会重建一次窗口。"
+            "solid" => Loc.T("Set.Background.NoteSolid"),
+            _ => Loc.T(IsWindows11 ? "Set.Background.NoteWin11" : "Set.Background.NoteWin10")
         };
     }
 
@@ -208,15 +266,15 @@ public partial class SettingsWindow : Window
             RepoBtn.ToolTip = AppLinks.RepoPendingNote;
             IssuesBtn.ToolTip = AppLinks.RepoPendingNote;
             HelpIssuesBtn.ToolTip = AppLinks.RepoPendingNote;
-            RepoDesc.Text = "开源仓库正在准备中，开放后这里会换成可点击的地址。";
-            IssuesDesc.Text = $"开源仓库上线后可在这里提交问题与建议；在此之前请发邮件到 {AppLinks.ContactEmail}。";
-            HelpIssuesDesc.Text = $"开源仓库上线后可在这里提交问题；在此之前请用上面的邮箱 {AppLinks.ContactEmail}。";
+            RepoDesc.Text = Loc.T("Set.About.RepoDescPending");
+            IssuesDesc.Text = Loc.F("Set.About.IssuesDescPending", AppLinks.ContactEmail);
+            HelpIssuesDesc.Text = Loc.T("Set.Help.IssuesDescPending");
         }
         else
         {
             RepoDesc.Text = AppLinks.RepoUrl;
-            IssuesDesc.Text = "发现 bug 或有建议，欢迎提交 Issue；也可以直接发邮件。";
-            HelpIssuesDesc.Text = "在 GitHub 上提交问题与建议，处理进度公开可见。";
+            IssuesDesc.Text = Loc.T("Set.About.IssuesDescReady");
+            HelpIssuesDesc.Text = Loc.T("Set.Help.IssuesDescReady");
             RepoBtn.ToolTip = IssuesBtn.ToolTip = HelpIssuesBtn.ToolTip = null;
         }
     }
@@ -229,35 +287,35 @@ public partial class SettingsWindow : Window
         }
         catch (Exception ex)
         {
-            ShowToast("打开链接失败：" + ex.Message);
+            ShowToast(Loc.F("Toast.OpenUrlFail", ex.Message));
         }
     }
 
     private void OpenRepo_Click(object sender, RoutedEventArgs e)
     {
-        if (!AppLinks.RepoReady) { ShowToast("开源仓库尚未开放。"); return; }
+        if (!AppLinks.RepoReady) { ShowToast(Loc.T("Toast.RepoPending")); return; }
         OpenUrl(AppLinks.RepoUrl);
     }
 
     private void OpenIssues_Click(object sender, RoutedEventArgs e)
     {
-        if (!AppLinks.RepoReady) { ShowToast("开源仓库尚未开放，请先发邮件反馈。"); return; }
+        if (!AppLinks.RepoReady) { ShowToast(Loc.T("Toast.RepoPendingMail")); return; }
         OpenUrl(AppLinks.IssuesUrl);
     }
 
     private void MailBtn_Click(object sender, RoutedEventArgs e) =>
-        OpenUrl($"mailto:{AppLinks.ContactEmail}?subject=一瞬 Yisun 反馈");
+        OpenUrl($"mailto:{AppLinks.ContactEmail}?subject={Uri.EscapeDataString(Loc.T("Mail.Subject"))}");
 
     private void CopyMailBtn_Click(object sender, RoutedEventArgs e)
     {
         try
         {
             System.Windows.Clipboard.SetText(AppLinks.ContactEmail);
-            ShowToast($"已复制邮箱：{AppLinks.ContactEmail}");
+            ShowToast(Loc.F("Toast.ClipboardOk", AppLinks.ContactEmail));
         }
         catch
         {
-            ShowToast("复制失败，请手动记录：" + AppLinks.ContactEmail);
+            ShowToast(Loc.F("Toast.ClipboardFail", AppLinks.ContactEmail));
         }
     }
 
@@ -280,15 +338,15 @@ public partial class SettingsWindow : Window
 
         if (!AppLinks.RepoReady)
         {
-            UpdateStatusText.Text = "开源仓库尚未开放，暂时无法检查更新；开放后会在此处直接比对版本。";
-            ShowToast("开源仓库尚未开放。");
+            UpdateStatusText.Text = Loc.T("Set.Update.NotConfigured");
+            ShowToast(Loc.T("Toast.RepoPending"));
             return;
         }
 
         _checkingUpdate = true;
         CheckUpdateBtn.IsEnabled = false;
-        CheckUpdateBtn.Content = "检查中…";
-        UpdateStatusText.Text = "正在向 GitHub 查询最新版本（10 秒超时）…";
+        CheckUpdateBtn.Content = Loc.T("Set.Update.Checking");
+        UpdateStatusText.Text = Loc.T("Set.Update.Querying");
         try
         {
             var r = await UpdateChecker.CheckAsync(App.UpdateApiOverride);
@@ -296,20 +354,20 @@ public partial class SettingsWindow : Window
             {
                 case UpdateStatus.Newer:
                     _pendingTag = r.Tag;
-                    UpdateStatusText.Text = $"发现新版本 {r.Tag}（当前 v{GetVersion()}）。点「前往下载」在浏览器打开下载页。";
-                    CheckUpdateBtn.Content = "前往下载";
-                    ShowToast($"发现新版本 {r.Tag}");
+                    UpdateStatusText.Text = Loc.F("Set.Update.Newer", r.Tag, GetVersion());
+                    CheckUpdateBtn.Content = Loc.T("Set.Update.GoDownload");
+                    ShowToast(Loc.F("Toast.UpdateNew", r.Tag));
                     break;
                 case UpdateStatus.UpToDate:
-                    UpdateStatusText.Text = $"已是最新版本（v{GetVersion()}）。";
-                    ShowToast("已是最新版本。");
+                    UpdateStatusText.Text = Loc.F("Set.Update.UpToDate", GetVersion());
+                    ShowToast(Loc.T("Toast.UpdateLatest"));
                     break;
                 case UpdateStatus.NotConfigured:
-                    UpdateStatusText.Text = "开源仓库尚未开放，暂时无法检查更新。";
+                    UpdateStatusText.Text = Loc.T("Set.Update.NotConfigured");
                     break;
                 default:
-                    UpdateStatusText.Text = "检查失败，请稍后再试（可能无法访问 GitHub）。";
-                    ShowToast("检查失败，请稍后再试。");
+                    UpdateStatusText.Text = Loc.T("Set.Update.Fail");
+                    ShowToast(Loc.T("Toast.UpdateFail"));
                     break;
             }
             App.Log($"[设置] 检查更新：{r.Status} tag={r.Tag ?? "-"} err={r.Error ?? "-"}");
@@ -318,23 +376,14 @@ public partial class SettingsWindow : Window
         {
             _checkingUpdate = false;
             CheckUpdateBtn.IsEnabled = true;
-            if (_pendingTag is null) CheckUpdateBtn.Content = "检查更新";
+            if (_pendingTag is null) CheckUpdateBtn.Content = Loc.T("Set.About.CheckUpdate");
         }
     }
 
     /// <summary>快捷键说明 + 使用统计（前台不展示，统一放这里）</summary>
     private void ReloadHelpPane()
     {
-        HelpKeys.Text = "Shift+Tab　　唤起 / 隐藏网格（可在「通用」页修改）\n"
-            + "热角 / 中键双击　唤起网格（「通用」页可开关与换角落）\n"
-            + "直接键入　　即时搜索（支持中文、拼音首字母、进程名）\n"
-            + "Enter　　　启动唯一搜索结果；多结果时先选中再回车\n"
-            + "← → ↑ ↓　移动焦点环　·　Tab / Shift+Tab　顺序切换\n"
-            + "PgUp / PgDn　翻页\n"
-            + "Esc　　　　退出搜索 / 文件夹 / 整理模式 / 隐藏网格\n"
-            + "长按图标　　进入整理模式；右键图标 = 打开 / 打开文件位置 / 移除\n"
-            + "Del　　　　整理模式下隐藏焦点条目\n"
-            + "拖拽　　　　拖到另一图标上合并为文件夹；拖到屏幕边缘跨页";
+        HelpKeys.Text = Loc.T("Set.Help.KeysBody");
 
         try
         {
@@ -342,34 +391,34 @@ public partial class SettingsWindow : Window
             var hidden = LayoutStore.LoadHidden().Count;
             var folders = LayoutStore.LoadFolders().Count;
             var sb = new StringBuilder();
-            sb.AppendLine($"条目总数：{_main.EntryCount}　·　文件夹：{folders} 个　·　隐藏：{hidden} 个");
-            sb.AppendLine($"唤起次数：{s.Opens}　·　启动次数：{s.Launches}　·　自动收录：{s.Captured}");
-            sb.AppendLine($"扫描耗时 P95：{(s.ScanP95 > 0 ? s.ScanP95 + " ms" : "（暂无样本）")}");
+            sb.AppendLine(Loc.F("Set.Stats.Counts", _main.EntryCount, folders, hidden));
+            sb.AppendLine(Loc.F("Set.Stats.Activity", s.Opens, s.Launches, s.Captured));
+            sb.AppendLine(Loc.F("Set.Stats.P95", s.ScanP95 > 0 ? s.ScanP95 + " ms" : Loc.T("Set.Stats.NoSample")));
             sb.AppendLine();
-            sb.AppendLine("启动 Top10：");
+            sb.AppendLine(Loc.T("Set.Stats.TopTitle"));
             if (s.TopApps.Count == 0)
             {
-                sb.AppendLine("（暂无记录，使用一段时间后自动统计）");
+                sb.AppendLine(Loc.T("Set.Stats.Empty"));
             }
             else
             {
                 var rank = 1;
                 foreach (var kv in s.TopApps)
                 {
-                    sb.AppendLine($"{rank++}. {kv.Key}　{kv.Value} 次");
+                    sb.AppendLine($"{rank++}. {kv.Key}　{Loc.F("Set.Stats.Times", kv.Value)}");
                 }
             }
             if (_main.FailedSources.Count > 0)
             {
                 sb.AppendLine();
-                sb.AppendLine("本次扫描不可用的来源：");
+                sb.AppendLine(Loc.T("Set.Stats.FailedSources"));
                 foreach (var f in _main.FailedSources.Take(4)) sb.AppendLine("· " + f);
             }
             StatsText.Text = sb.ToString();
         }
         catch (Exception ex)
         {
-            StatsText.Text = "统计读取失败：" + ex.Message;
+            StatsText.Text = Loc.F("Set.Stats.ReadFail", ex.Message);
         }
     }
 
@@ -456,9 +505,7 @@ public partial class SettingsWindow : Window
         if (_loading) return;
         App.Config.AutoRefresh = AutoRefreshCheck.IsChecked == true;
         SaveAndApply();
-        ShowToast(App.Config.AutoRefresh
-            ? "已开启：新装的程序会自动出现在最后一页。"
-            : "已关闭：新装的程序不会自动出现，重新打开「自动发现」即可补上。");
+        ShowToast(Loc.T(App.Config.AutoRefresh ? "Toast.AutoRefreshOn" : "Toast.AutoRefreshOff"));
     }
 
     private void SourceCheck_Click(object sender, RoutedEventArgs e)
@@ -475,7 +522,7 @@ public partial class SettingsWindow : Window
         // 用户显式改来源 → 立刻一次差量重扫（不受「自动发现」开关约束）：
         // 关掉的来源条目会消失，重新打开的会回到网格末尾。
         _ = _main.DiffScanAsync("应用来源变更");
-        ShowToast("已按新的来源重新扫描。");
+        ShowToast(Loc.T("Toast.SourceRescanned"));
     }
 
     private void SourceReset_Click(object sender, RoutedEventArgs e)
@@ -490,7 +537,7 @@ public partial class SettingsWindow : Window
         UpdateSourceHint();
         SaveAndApply();
         _ = _main.DiffScanAsync("应用来源恢复默认");
-        ShowToast("已恢复默认：四类来源全部参与扫描。");
+        ShowToast(Loc.T("Toast.SourceReset"));
     }
 
     private void UpdateSourceHint()
@@ -498,8 +545,8 @@ public partial class SettingsWindow : Window
         var off = ScanSources.FromConfig(App.Config).DescribeOff();
         var anyOff = off.Length > 0;
         SourceHint.Text = anyOff
-            ? $"已关闭：{off}。从这里进来的图标不会出现在网格里；新装软件来自「已安装应用」，别轻易关。"
-            : "关掉某类来源后，从这里进来的图标会消失；新装软件来自「已安装应用」，别轻易关。";
+            ? Loc.F("Set.Source.HintOff", off)
+            : Loc.T("Set.Source.Hint");
         SourceResetBtn.Visibility = anyOff ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -550,16 +597,16 @@ public partial class SettingsWindow : Window
         if (manual)
         {
             var notes = new List<string>(3);
-            if (cfg.Columns > 0 && cfg.Columns != cols) notes.Add($"{cfg.Columns} 列调整为 {cols} 列");
-            if (cfg.Rows > 0 && cfg.Rows != rows) notes.Add($"{cfg.Rows} 行调整为 {rows} 行");
-            if (cfg.IconPx > 0 && cfg.IconPx != icon) notes.Add($"图标 {cfg.IconPx}px 调整为 {icon}px");
+            if (cfg.Columns > 0 && cfg.Columns != cols) notes.Add(Loc.F("Set.Clamp.Cols", cfg.Columns, cols));
+            if (cfg.Rows > 0 && cfg.Rows != rows) notes.Add(Loc.F("Set.Clamp.Rows", cfg.Rows, rows));
+            if (cfg.IconPx > 0 && cfg.IconPx != icon) notes.Add(Loc.F("Set.Clamp.Icon", cfg.IconPx, icon));
             if (notes.Count > 0)
             {
                 cfg.Columns = cols;
                 cfg.Rows = rows;
                 cfg.IconPx = icon;
                 ConfigStore.Save(cfg);
-                _clampNote = "旧布局在当前屏幕放不下，已调整：" + string.Join("，", notes) + "。";
+                _clampNote = Loc.F("Set.Clamp.Note", string.Join(Loc.T("Common.Sep"), notes));
                 App.Log($"[设置] 布局越界收口：{string.Join("，", notes)}（屏幕 {w:F0}×{h:F0}）");
             }
         }
@@ -589,9 +636,7 @@ public partial class SettingsWindow : Window
             _applyingLimits = false;
         }
 
-        GridLimitNote.Text = $"拖滑杆 160ms 后生效（拖动过程只更新数字）。当前屏幕最多 {maxCols} 列 × {maxRows} 行、"
-            + $"图标 {maxIcon}px（行数越多，图标上限越低）—— 滑块能停的位置，主网格都画得出来。"
-            + "图标超过列宽 56% 会自动降一档：图标两侧要留出空白，拖拽时「落到图标上」和「落到它旁边」才分得清。";
+        GridLimitNote.Text = Loc.F("Set.GridLimit", maxCols, maxRows, maxIcon);
     }
 
     private void UpdateGridLabels()
@@ -611,21 +656,21 @@ public partial class SettingsWindow : Window
         var icon = _main.LayoutIconPx;
         if (cols <= 0 || rows <= 0)
         {
-            LiveLayoutText.Text = "当前屏幕实际生效：正在按屏幕计算…";
+            LiveLayoutText.Text = Loc.T("Set.Live.Calculating");
             return;
         }
 
         var cfg = App.Config;
         var manual = cfg.Columns > 0 || cfg.Rows > 0 || cfg.IconPx > 0;
         var sb = new StringBuilder();
-        sb.Append($"当前屏幕实际生效：{cols} 列 × {rows} 行，图标 {icon}px");
-        sb.Append(manual ? "（手动）" : "（自动适配）");
+        sb.Append(Loc.F("Set.Live.Layout", cols, rows, icon));
+        sb.Append(Loc.T(manual ? "Set.Live.Manual" : "Set.Live.Auto"));
 
         var diffs = new List<string>(3);
-        if (cfg.Columns > 0 && cfg.Columns != cols) diffs.Add($"设定 {cfg.Columns} 列，屏幕放不下，已按 {cols} 列排");
-        if (cfg.Rows > 0 && cfg.Rows != rows) diffs.Add($"设定 {cfg.Rows} 行，屏幕放不下，已按 {rows} 行排");
-        if (cfg.IconPx > 0 && cfg.IconPx != icon) diffs.Add($"设定图标 {cfg.IconPx}px 太密，已降到 {icon}px");
-        if (diffs.Count > 0) sb.Append("｜" + string.Join("；", diffs));
+        if (cfg.Columns > 0 && cfg.Columns != cols) diffs.Add(Loc.F("Set.Live.ColsClamped", cfg.Columns, cols));
+        if (cfg.Rows > 0 && cfg.Rows != rows) diffs.Add(Loc.F("Set.Live.RowsClamped", cfg.Rows, rows));
+        if (cfg.IconPx > 0 && cfg.IconPx != icon) diffs.Add(Loc.F("Set.Live.IconClamped", cfg.IconPx, icon));
+        if (diffs.Count > 0) sb.Append("｜" + string.Join(Loc.T("Common.Sep"), diffs));
 
         LiveLayoutText.Text = sb.ToString();
     }
@@ -738,12 +783,22 @@ public partial class SettingsWindow : Window
         if (!ConfigStore.Save(App.Config))
         {
             (System.Windows.Application.Current as App)?.NotifySaveFailed();
-            ShowToast("设置未能保存，请检查磁盘权限。");
+            ShowToast(Loc.T("Toast.SaveFailed"));
         }
         _main.ApplySettings();
     }
 
     // ---------------- 隐藏列表管理（FR-60 / 9.2 Hidden → Active 仅手动恢复） ----------------
+
+    /// <summary>v2.9.0：sources.json 里存的是中文标签（老数据也这样），显示时按当前语言换一下</summary>
+    private static string SourceLabel(string raw) => raw switch
+    {
+        ScanSources.StartMenuLabel => Loc.T("Set.Source.StartMenu"),
+        ScanSources.CommonStartMenuLabel => Loc.T("Set.Source.CommonMenu"),
+        ScanSources.DesktopLabel => Loc.T("Set.Source.Desktop"),
+        ScanSources.InstalledLabel => Loc.T("Set.Source.Uwp"),
+        _ => raw
+    };
 
     /// <summary>隐藏列表行（v2.6.0）：图标 + 名称 + 来源标签，完整路径改悬浮提示</summary>
     public sealed class HiddenRow
@@ -769,12 +824,12 @@ public partial class SettingsWindow : Window
             {
                 Target = target,
                 Name = string.IsNullOrEmpty(name) ? Path.GetFileNameWithoutExtension(target) : name,
-                Source = sources.TryGetValue(target, out var src) ? src : "",
+                Source = sources.TryGetValue(target, out var src) ? SourceLabel(src) : "",
                 Icon = icon
             });
         }
         HiddenList.ItemsSource = rows;
-        HiddenCount.Text = $"共 {hidden.Count} 条隐藏条目";
+        HiddenCount.Text = Loc.F("Set.Hidden.Count", hidden.Count);
     }
 
     /// <summary>v2.6.0（方案 §3.4）：行内 − 一键恢复，不用先选中（对齐 Flare）</summary>
@@ -786,8 +841,8 @@ public partial class SettingsWindow : Window
         var actual = _main.RestoreHiddenTargets(new[] { row.Target });
         _ = ReloadHiddenListAsync();
         ShowToast(actual > 0
-            ? $"已恢复「{row.Name}」，差量扫描完成后回到网格。"
-            : "这个条目已在网格中（或已被恢复），无需重复操作。");
+            ? Loc.F("Toast.RestoredOne", row.Name)
+            : Loc.T("Toast.RestoredAlready"));
     }
 
 #if DEBUG
@@ -855,15 +910,15 @@ public partial class SettingsWindow : Window
             .Select(i => i.Target).Where(t => !string.IsNullOrEmpty(t)).ToList();
         if (targets.Count == 0)
         {
-            ShowToast("请先选中要恢复的条目。");
+            ShowToast(Loc.T("Toast.NeedSelect"));
             return;
         }
 
         var actual = _main.RestoreHiddenTargets(targets); // 内部触发差量扫描重新收录
         _ = ReloadHiddenListAsync();
         ShowToast(actual > 0
-            ? $"已恢复 {actual} 条，差量扫描完成后会回到网格。"
-            : "这些条目已在网格中（或已被恢复），无需重复操作。");
+            ? Loc.F("Toast.RestoredMany", actual)
+            : Loc.T("Toast.RestoredManyAlready"));
     }
 
     // ---------------- 诊断导出 / 清理（BUG-019 / BUG-039） ----------------
@@ -891,13 +946,13 @@ public partial class SettingsWindow : Window
             var cfgPath = Path.Combine(DataDir, "config.json");
             if (File.Exists(cfgPath)) zip.CreateEntryFromFile(cfgPath, "config.json");
 
-            DiagResult.Text = "已导出：" + zipPath;
-            ShowToast("诊断包已导出到一瞬数据目录。");
+            DiagResult.Text = Loc.F("Set.Diag.Exported", zipPath);
+            ShowToast(Loc.T("Toast.DiagExported"));
             App.Log(" [设置] 导出诊断日志 " + Path.GetFileName(zipPath));        }
         catch (Exception ex)
         {
-            DiagResult.Text = "导出失败：" + ex.Message;
-            ShowToast("导出失败：" + ex.Message);
+            DiagResult.Text = Loc.F("Set.Diag.ExportFail", ex.Message);
+            ShowToast(Loc.F("Set.Diag.ExportFail", ex.Message));
         }
     }
 
@@ -907,12 +962,12 @@ public partial class SettingsWindow : Window
         {
             var logPath = Path.Combine(DataDir, "launch.log");
             if (File.Exists(logPath)) File.Delete(logPath);
-            DiagResult.Text = "日志已清理。";
-            ShowToast("日志已清理。");
+            DiagResult.Text = Loc.T("Set.Diag.LogCleared");
+            ShowToast(Loc.T("Set.Diag.LogCleared"));
         }
         catch (Exception ex)
         {
-            DiagResult.Text = "清理失败：" + ex.Message;
+            DiagResult.Text = Loc.F("Set.Diag.ClearFail", ex.Message);
         }
     }
 
@@ -920,7 +975,7 @@ public partial class SettingsWindow : Window
     {
         var ok = StatsStore.Clear();
         ReloadHelpPane();
-        DiagResult.Text = ok ? "本地统计已清空。" : "统计清空失败（文件被占用）。";
+        DiagResult.Text = Loc.T(ok ? "Set.Diag.StatsCleared" : "Set.Diag.StatsClearFail");
         ShowToast(DiagResult.Text);
     }
 

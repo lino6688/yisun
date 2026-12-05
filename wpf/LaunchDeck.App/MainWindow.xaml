@@ -1,8 +1,8 @@
-<Window x:Class="LaunchDeck.MainWindow"
+﻿<Window x:Class="LaunchDeck.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:conv="clr-namespace:LaunchDeck.Services"
-        Title="一瞬"
+        Title="{DynamicResource Main.Title}"
         WindowStyle="None"
         AllowsTransparency="True"
         Background="#00000000"
@@ -197,7 +197,7 @@
                                     </UniformGrid>
                                 </Border>
                             </Grid>
-                            <TextBlock Text="未命名文件夹"
+                            <TextBlock Text="{DynamicResource Main.Folder.Untitled}"
                                        FontSize="{Binding NameFontSize, RelativeSource={RelativeSource AncestorType=Window}}"
                                        Foreground="{Binding TileForeground, RelativeSource={RelativeSource AncestorType=Window}}"
                                        TextAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,7,0,0" />
@@ -303,7 +303,7 @@
           PreviewMouseWheel="Root_PreviewMouseWheel">
         <Grid.ContextMenu>
             <ContextMenu Opened="PopupMenu_Opened">
-                <MenuItem Header="整理图标（隐藏不需要的）" Click="WiggleMenu_Click" />
+                <MenuItem Header="{DynamicResource Main.Menu.Wiggle}" Click="WiggleMenu_Click" />
             </ContextMenu>
         </Grid.ContextMenu>
 
@@ -352,23 +352,23 @@
                               HorizontalAlignment="Center" VerticalAlignment="Center"
                               Width="{Binding GridBlockW, RelativeSource={RelativeSource AncestorType=Window}}"
                               Height="{Binding GridBlockH, RelativeSource={RelativeSource AncestorType=Window}}" />
-                <TextBlock x:Name="SearchEmpty" Text="没有匹配的应用　·　Enter 重新扫描" FontSize="16" Foreground="#B3FFFFFF"
+                <TextBlock x:Name="SearchEmpty" Text="{DynamicResource Main.SearchEmpty}" FontSize="16" Foreground="#B3FFFFFF"
                            HorizontalAlignment="Center" VerticalAlignment="Center"
                            Visibility="Collapsed" />
                 <!-- D-04：扫描中间态——扫描完成且结果为空才显示"还没有发现应用"空态 -->
-                <TextBlock x:Name="ScanningState" Text="正在扫描应用…" FontSize="17" Foreground="#B3FFFFFF"
+                <TextBlock x:Name="ScanningState" Text="{DynamicResource Main.Scanning}" FontSize="17" Foreground="#B3FFFFFF"
                            HorizontalAlignment="Center" VerticalAlignment="Center"
                            Visibility="Collapsed" />
                 <!-- 首次启动空态（设计稿状态卡：空态不弹窗） -->
                 <StackPanel x:Name="EmptyState" Visibility="Collapsed"
                             HorizontalAlignment="Center" VerticalAlignment="Center">
-                    <TextBlock Text="还没有发现应用" FontSize="17" Foreground="#E6FFFFFF"
+                    <TextBlock Text="{DynamicResource Main.Empty.Title}" FontSize="17" Foreground="#E6FFFFFF"
                                HorizontalAlignment="Center" TextAlignment="Center">
                         <TextBlock.Effect>
                             <DropShadowEffect BlurRadius="8" ShadowDepth="0" Opacity="0.6" Color="Black" />
                         </TextBlock.Effect>
                     </TextBlock>
-                    <Button x:Name="RescanBtn" Content="重新扫描" Width="120" Height="34" Margin="0,14,0,0"
+                    <Button x:Name="RescanBtn" Content="{DynamicResource Main.Rescan}" Width="120" Height="34" Margin="0,14,0,0"
                             Cursor="Hand" Click="RescanBtn_Click" Focusable="False">
                         <Button.Template>
                             <ControlTemplate TargetType="Button">
@@ -444,14 +444,14 @@
                          Foreground="White" FontSize="14" VerticalAlignment="Center" CaretBrush="White"
                          TextChanged="SearchInput_TextChanged"
                          PreviewKeyDown="SearchInput_PreviewKeyDown" />
-                <TextBlock x:Name="SearchPlaceholder" Text="搜索" FontSize="13" Foreground="#99FFFFFF"
+                <TextBlock x:Name="SearchPlaceholder" Text="{DynamicResource Main.Search.Placeholder}" FontSize="13" Foreground="#99FFFFFF"
                            Margin="18,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False" />
-                <TextBlock x:Name="SearchHint" Grid.Column="1" Text="Esc 关闭 · Enter 启动"
+                <TextBlock x:Name="SearchHint" Grid.Column="1" Text="{DynamicResource Main.Search.Hint}"
                            FontSize="11" Foreground="#99FFFFFF" Margin="0,0,6,0"
                            VerticalAlignment="Center" IsHitTestVisible="False" Visibility="Collapsed" />
                 <!-- BUG-032：设置入口从右下角常驻齿轮改为搜索框内图标 -->
                 <Button x:Name="SettingsBtn" Grid.Column="2" Width="28" Height="28" Margin="0,0,6,0"
-                        Cursor="Hand" ToolTip="设置（也可以右键托盘图标）"
+                        Cursor="Hand" ToolTip="{DynamicResource Main.Settings.Tip}"
                         Click="SettingsBtn_Click" Focusable="False" Background="Transparent">
                     <Button.Template>
                         <ControlTemplate TargetType="Button">
@@ -505,7 +505,7 @@
                     <TextBlock x:Name="FolderTitle" Text="" FontSize="17" FontWeight="Normal"
                                Foreground="#E6FFFFFF" HorizontalAlignment="Center" Cursor="Hand"
                                Padding="10,2" TextAlignment="Center"
-                               MouseLeftButtonDown="FolderTitle_Click" ToolTip="点击重命名">
+                               MouseLeftButtonDown="FolderTitle_Click" ToolTip="{DynamicResource Main.Folder.RenameTip}">
                         <TextBlock.Effect>
                             <DropShadowEffect BlurRadius="10" ShadowDepth="1" Direction="270"
                                               Opacity="0.70" Color="Black" />
@@ -607,12 +607,12 @@
                     <DropShadowEffect BlurRadius="18" ShadowDepth="4" Opacity="0.55" Color="Black" />
                 </Border.Effect>
                 <StackPanel>
-                    <Button x:Name="MenuOpenItem" Content="打开" Style="{StaticResource MenuButtonStyle}"
+                    <Button x:Name="MenuOpenItem" Content="{DynamicResource Main.Menu.Open}" Style="{StaticResource MenuButtonStyle}"
                             Click="TileMenuOpen_Click" />
-                    <Button x:Name="MenuLocateItem" Content="打开文件位置" Style="{StaticResource MenuButtonStyle}"
+                    <Button x:Name="MenuLocateItem" Content="{DynamicResource Main.Menu.Locate}" Style="{StaticResource MenuButtonStyle}"
                             Click="TileMenuLocate_Click" />
                     <Border Height="1" Background="#1FFFFFFF" Margin="10,4" />
-                    <Button x:Name="MenuRemoveItem" Content="移除" Style="{StaticResource MenuButtonStyle}"
+                    <Button x:Name="MenuRemoveItem" Content="{DynamicResource Main.Menu.Remove}" Style="{StaticResource MenuButtonStyle}"
                             Click="TileMenuRemove_Click" />
                 </StackPanel>
             </Border>

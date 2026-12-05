@@ -11,6 +11,8 @@
 
 **一瞬之间，应用已开 —— 按一下热键，所有应用都在眼前。**
 
+简体中文 | [English](README.en.md)
+
 A free and open-source **full-screen app launcher for Windows**, inspired by **macOS Launchpad**: hotkey to open a beautiful app grid, pinyin search, drag-and-drop folders, and a live blurred desktop backdrop.<br/>
 Windows 全屏网格启动器 / 应用管理器：热键唤起、拼音搜索、拖拽建文件夹、毛玻璃背景。替代开始菜单找应用，像 iPhone 主屏幕一样整理你的电脑。
 
@@ -61,6 +63,7 @@ Windows 全屏网格启动器 / 应用管理器：热键唤起、拼音搜索、
 - **背景**：桌面快照自模糊（锁屏 / 显示器休眠抓屏全黑时自动退回壁纸模糊），模糊强度两档（默认 / 增强），支持动态壁纸（Lively）
 - **设置**：卡片式深色界面、改一项立即生效并落盘；应用来源四个开关自由组合、隐藏列表行内一键恢复；关于页可手动检查更新（只在点击时访问 GitHub），赞助页静置收款码、不弹窗
 - **省内存**：收起后台后自动「歇下来」——停掉后台空转的统计定时器、释放离屏页位图缓存、静置片刻后把工作集交还系统。任务管理器「内存」列从 300+ MB 降到约 20 MB，静置多久都不涨；唤起速度不受影响（实测劣化 ≤ +15ms，不可感知）
+- **中英双语界面**（v2.9.0）：设置页一键切换简体中文 / English，当场生效不用重启
 
 ## 构建
 
@@ -76,8 +79,8 @@ dotnet run                # 启动
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\build-release.ps1
-# → dist\Yisun-Portable-v2.7.1.zip
-# → dist\Yisun-Setup-v2.7.1.exe
+# → dist\Yisun-Portable-v2.9.0.zip
+# → dist\Yisun-Setup-v2.9.0.exe
 ```
 
 图标重新生成（改设计才需要）：`python tools/make-icon.py`，输出 `Assets/app.ico`（16/24/32/48/64/128/256 七个尺寸，≤24px 自动切简化版）。

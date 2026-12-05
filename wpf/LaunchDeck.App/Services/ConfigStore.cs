@@ -66,6 +66,11 @@ public class AppConfig
     public bool HotCornerToggle { get; set; } = true;
     /// <summary>鼠标中键双击唤起开关</summary>
     public bool MiddleDoubleClickEnabled { get; set; } = true;
+
+    // ---- v2.9.0（I-05）：界面语言 ----
+    /// <summary>system = 跟随系统（老用户默认，升级后不弹窗）/ zh = 简体中文 / en = English。
+    /// 字段缺失时反序列化保留初始化值，因此老配置升级后自动落到 system。</summary>
+    public string Language { get; set; } = "system";
 }
 
 /// <summary>config.json 读写；损坏自动备份并按默认值重建（EX-07）</summary>

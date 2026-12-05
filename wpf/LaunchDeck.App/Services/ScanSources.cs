@@ -1,4 +1,4 @@
-namespace LaunchDeck.Services;
+﻿namespace LaunchDeck.Services;
 
 /// <summary>
 /// v2.6.0（方案 §4 / L-07）：哪些来源参与扫描。
@@ -32,11 +32,12 @@ public sealed class ScanSources
     /// <summary>哪些来源被关掉了（人话，用于提醒一行）</summary>
     public string DescribeOff()
     {
+        // v2.9.0：常量保留中文（sources.json 里存的就是它，老数据不动），显示时再翻译
         var off = new List<string>(4);
-        if (!StartMenu) off.Add(StartMenuLabel);
-        if (!CommonStartMenu) off.Add(CommonStartMenuLabel);
-        if (!Desktop) off.Add(DesktopLabel);
-        if (!Uwp) off.Add(InstalledLabel);
-        return string.Join("、", off);
+        if (!StartMenu) off.Add(Loc.T("Set.Source.StartMenu"));
+        if (!CommonStartMenu) off.Add(Loc.T("Set.Source.CommonMenu"));
+        if (!Desktop) off.Add(Loc.T("Set.Source.Desktop"));
+        if (!Uwp) off.Add(Loc.T("Set.Source.Uwp"));
+        return string.Join(Loc.T("Common.ListSep"), off);
     }
 }

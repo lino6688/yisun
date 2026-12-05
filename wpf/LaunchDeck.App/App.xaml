@@ -3,6 +3,13 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              ShutdownMode="OnExplicitShutdown">
     <Application.Resources>
-        <FontFamily x:Key="UiFont">Segoe UI, Microsoft YaHei UI</FontFamily>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <!-- v2.9.0（I-01）：默认装中文那本，运行时由 Services/Loc 按配置/系统语言替换。
+                     放这里而不是每个窗口各引一次，是为了让 DynamicResource 在任何窗口里都能解析到。 -->
+                <ResourceDictionary Source="Resources/Lang.zh.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+            <FontFamily x:Key="UiFont">Segoe UI, Microsoft YaHei UI</FontFamily>
+        </ResourceDictionary>
     </Application.Resources>
 </Application>

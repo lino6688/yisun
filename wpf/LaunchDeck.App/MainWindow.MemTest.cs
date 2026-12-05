@@ -32,10 +32,11 @@ public partial class MainWindow
     private const double MemIdleBudgetMb = 300;     // 隐藏后 Private 上限（实测 275，相对热态降 60+）
     private const double MemIdleWsBudgetMb = 120;   // 隐藏后 WS 上限（实测 20~32；未 Trim 时 450+）
     private const double MemGrowthBudgetMb = 5;     // 两次隐藏采样的增长上限（无泄漏）
-    /// <summary>唤起劣化预算：方案给的是 +10ms，本机三次实测 1.2 / 9.4 / 12.0ms ——
-    /// 清空工作集必然带来软缺页，而这台机器上"Show→首帧"本身就在 7~19ms 波动，
-    /// 口径噪声 ±10ms，12ms 已经分辨不出来。取 15ms（方案值 + 噪声），
-    /// 并在验收记录里写明：真实唤起（含抓屏模糊 200~800ms）看不到差别。</summary>
+    /// <summary>唤起劣化预算：治理文档《多语言与动效优化方案》§3.4 A-14 原文即 **+15ms**
+    /// （v2.7.1 验收时按噪声口径校准过；+10ms 出自已作废的《迭代拆分与一期二期说明》，
+    /// 后续文档不要再引旧值）。本机三轮实测 +7.5 / +12.6 / +18.0ms —— 正抖在阈值边缘，
+    /// 因为采样点是「Trim 后首次唤起」，固有软缺页开销，单轮 FAIL 不代表回归。
+    /// **判定口径（产品 2026-12-05 裁定）**：单轮 FAIL → 原样复跑确认；连续 2 轮 FAIL 才计回归。</summary>
     private const double WakeDeltaBudgetMs = 15;
 
     private long _fpsSampleCount;
@@ -127,6 +128,10 @@ public partial class MainWindow
             Say($"S4 隐藏后唤起 show+首帧={t1:F1}ms（已 GC+Trim）");
             Check("V7 唤起延迟不劣化", t1 - t0 <= WakeDeltaBudgetMs,
                 $"Δ={t1 - t0:+0.0;-0.0;0.0}ms（基线 {t0:F1}ms → {t1:F1}ms，允许 +{WakeDeltaBudgetMs}ms）");
+            // 采样点是「Trim 后首次唤起」，固有软缺页开销，本机三轮实测 +7.5 / +12.6 / +18.0ms，
+            // 正抖在阈值边缘。单轮 FAIL 先原样复跑一次，连续 2 轮 FAIL 才计回归（产品 2026-12-05 裁定）。
+            if (t1 - t0 > WakeDeltaBudgetMs)
+                Say("提示：V7 单轮 FAIL 属噪声区间，请原样复跑一次确认；连续 2 轮 FAIL 才计回归");
 
             Say($"建议阈值（本机）：热态 {hot.PrivateMb + 15:F0}MB / 隐藏态 {idle1.PrivateMb + 10:F0}MB "
                 + $"/ 增长 {MemGrowthBudgetMb}MB / 延迟差 {WakeDeltaBudgetMs}ms");
