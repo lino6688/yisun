@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- D-02a（v2.9.1）：仓库里第一个真正的测试项目。
+       只测**纯函数**（布局求解 / 布局上限 / 设置迁移 / 语言解析 / 设计令牌不变量），
+       不创建窗口、不碰真实用户数据、不需要桌面会话 —— 这样才能在 CI 的 runner 上稳定跑。
+       需要窗口的功能自检（v204test / v260test / animetest / langtest / memtest 五个参数）
+       仍然留在应用里手动跑，见 CONTRIBUTING.md。 -->
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
+    <!-- 被测程序集是 WPF 应用，引用它需要同样的 WPF/WinForms 引用集 -->
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <NoWarn>$(NoWarn);WFAC010</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\wpf\LaunchDeck.App\LaunchDeck.App.csproj" />
+  </ItemGroup>
+
+</Project>

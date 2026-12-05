@@ -1,0 +1,25 @@
+# D-02 配套（v2.9.1）：让本地编辑器与 CI 的格式口径一致。
+# 只放**不会改变行为**的约定（编码 / 换行 / 缩进），不启用需要大范围重排的规则。
+
+root = true
+
+[*]
+charset = utf-8-bom
+end_of_line = crlf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 4
+
+# XAML / 项目文件 / 配置文件用 2 空格，跟现有文件一致
+[*.{xaml,xml,csproj,props,targets,json,yml,yaml,name}]
+indent_size = 2
+
+# Markdown 与 .txt 不裁尾随空格（两个空格 = 换行）
+[*.{md,txt}]
+trim_trailing_whitespace = false
+
+# 补丁 / 差异文件不要动
+[*.{diff,patch}]
+trim_trailing_whitespace = false
+insert_final_newline = false

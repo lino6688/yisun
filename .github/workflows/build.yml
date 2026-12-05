@@ -1,0 +1,105 @@
+name: build
+
+# D-02（v2.9.1）：每次 push / PR 自动构建，产物直接从 artifact 下载。
+# 设计原则：
+#   ① 打包只走 tools/build-release.ps1 —— 与本地发版**同一份脚本**，杜绝"CI 能出包、本地出不来"。
+#   ② 版本号只从 csproj 的 <Version> 读一次，exe / 安装包 / 文件名 / artifact 名全部由它派生。
+#   ③ 构建完立刻回读产物属性做一致性校验（BUG-133 的回归口径）。
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write      # 只为 tag 触发时创建 Release
+
+env:
+  DOTNET_NOLOGO: 'true'
+  DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: 'true'
+
+jobs:
+  build:
+    name: build / test / package
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: 读版本号（唯一来源：csproj）
+        id: ver
+        shell: pwsh
+        run: |
+          $csproj = 'wpf/LaunchDeck.App/LaunchDeck.App.csproj'
+          $v = (Select-String -Path $csproj -Pattern '<Version>([^<]+)</Version>').Matches[0].Groups[1].Value
+          if (-not $v) { throw "csproj 里找不到 <Version>" }
+          # 防复发：csproj 里出现第二个 <FileVersion> 就报错（版本双写是 BUG-133 的根因）
+          if (Select-String -Path $csproj -Pattern '<FileVersion>\s*[0-9]' -Quiet) {
+            throw "csproj 不应再写 <FileVersion>，版本号只能有 <Version> 一处"
+          }
+          "VERSION=$v" >> $env:GITHUB_ENV
+          "version=$v" >> $env:GITHUB_OUTPUT
+          Write-Host "版本号 = $v"
+
+      - name: Restore
+        run: |
+          dotnet restore wpf/LaunchDeck.App/LaunchDeck.App.csproj
+          dotnet restore tests/LaunchDeck.Tests/LaunchDeck.Tests.csproj
+
+      - name: Build（警告即错误，与本地同口径）
+        run: dotnet build wpf/LaunchDeck.App/LaunchDeck.App.csproj -c Release --no-restore -warnaserror
+
+      - name: Test（纯函数契约测试，无需桌面会话）
+        run: dotnet test tests/LaunchDeck.Tests/LaunchDeck.Tests.csproj -c Release -warnaserror --logger "console;verbosity=normal"
+
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+          $iscc = @(
+            'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
+            'C:\Program Files\Inno Setup 6\ISCC.exe'
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) { throw 'Inno Setup 安装后仍找不到 ISCC.exe' }
+          Write-Host "ISCC = $iscc"
+
+      - name: 打包（与本地发版同一脚本）
+        shell: pwsh
+        run: ./tools/build-release.ps1
+
+      - name: 版本一致性校验（exe / 安装包 / 文件名三处对齐）
+        shell: pwsh
+        run: ./tools/check-version.ps1
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: Yisun-v${{ steps.ver.outputs.version }}
+          path: |
+            dist/Yisun-Setup-v*.exe
+            dist/Yisun-Portable-v*.zip
+          if-no-files-found: error
+          retention-days: 14
+
+      # D-02e（可选二期已落地）：打 tag 即自动创建 Release，手动发版流程退役。
+      # 注意：GitHub 上推 v* tag 会走这里；手动 workflow_dispatch 不会。
+      - name: 创建 Release（仅 tag）
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/Yisun-Setup-v*.exe
+            dist/Yisun-Portable-v*.zip
+          generate_release_notes: true
+          fail_on_unmatched_files: true

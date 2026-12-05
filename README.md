@@ -8,6 +8,8 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-blue?style=flat-square)](#下载)
 [![.NET 8](https://img.shields.io/badge/.NET-8-512BD4?style=flat-square)](#构建)
+[![build](https://github.com/waynewu56-spec/yisun/actions/workflows/build.yml/badge.svg)](https://github.com/waynewu56-spec/yisun/actions/workflows/build.yml)
+[![tests](https://img.shields.io/badge/tests-34%20passed-4C8DFF.svg)](tests/LaunchDeck.Tests)
 
 **一瞬之间，应用已开 —— 按一下热键，所有应用都在眼前。**
 
@@ -16,7 +18,7 @@
 A free and open-source **full-screen app launcher for Windows**, inspired by **macOS Launchpad**: hotkey to open a beautiful app grid, pinyin search, drag-and-drop folders, and a live blurred desktop backdrop.<br/>
 Windows 全屏网格启动器 / 应用管理器：热键唤起、拼音搜索、拖拽建文件夹、毛玻璃背景。替代开始菜单找应用，像 iPhone 主屏幕一样整理你的电脑。
 
-[下载 / Download](#下载) · [功能 / Features](#功能) · [构建 / Build](#构建) · [使用说明](#使用说明) · [常见问题 / FAQ](#常见问题--faq)
+[下载 / Download](#下载) · [功能 / Features](#功能) · [干净承诺 / Trust](#干净承诺) · [构建 / Build](#构建) · [使用说明](#使用说明) · [常见问题 / FAQ](#常见问题--faq)
 
 </div>
 
@@ -65,9 +67,33 @@ Windows 全屏网格启动器 / 应用管理器：热键唤起、拼音搜索、
 - **省内存**：收起后台后自动「歇下来」——停掉后台空转的统计定时器、释放离屏页位图缓存、静置片刻后把工作集交还系统。任务管理器「内存」列从 300+ MB 降到约 20 MB，静置多久都不涨；唤起速度不受影响（实测劣化 ≤ +15ms，不可感知）
 - **中英双语界面**（v2.9.0）：设置页一键切换简体中文 / English，当场生效不用重启
 
+## 干净承诺
+
+一瞬是**抓屏类**应用 —— 唤起时要截一张桌面来做毛玻璃背景，所以「它拿我的屏幕干什么」必须先说清楚。
+下面每一条都对照代码逐条核实过，与 [SECURITY.md](SECURITY.md) §四 的口径完全一致（两处同步维护，改一处必须改另一处）。
+
+| 承诺 | 实现事实 |
+|---|---|
+| **不安装系统服务、不装驱动** | 只有一个用户态进程 + 托盘图标，没有服务、没有计划任务、没有驱动 |
+| **不需要管理员权限** | `app.manifest` 声明 `asInvoker`；安装包按用户安装（`PrivilegesRequired=lowest`），全程不弹 UAC |
+| **屏幕内容不落盘、不上传** | 截屏得到的位图只用于本地模糊合成，进程退出即释放；发布版没有任何把屏幕写盘的代码路径。唯一的 `--dumpbackdrop` 诊断开关只存在于 Debug 构建，发布版连参数解析都被编译掉 |
+| **只有一次联网，且由你触发** | 「关于」页点「检查更新」时才 `GET github.com/.../releases/latest`，不带设备信息、不带使用数据；**无遥测、无广告、无后台轮询** |
+| **不修改系统文件、不改系统设置** | 只写 `%APPDATA%\Yisun`（配置 / 布局 / 日志 / 图标缓存）与自己的安装目录 |
+| **只碰一个注册表项，且可关** | `HKCU\...\Run\Yisun`（开机自启，设置里关掉即删除该值）；另有一处**只读**壁纸路径 |
+| **全局钩子只读坐标** | 热角 / 中键双击用 `WH_MOUSE_LL` 判断「光标是否到角落」「是否双击」，只读坐标与时刻，不记录按键内容、不外发，随进程退出注销 |
+| **退出即干净** | 热键与钩子随进程注销；卸载删程序目录与自启项，**保留**你的配置与布局 |
+
+### English · What Yisun does and does not do
+
+- **No service, no driver, no admin rights.** A single user-mode process; installer runs per-user (`lowest` privileges, no UAC prompt).
+- **Screen capture stays in memory.** The desktop snapshot is used only to render the blurred backdrop and is released when the process exits. Nothing is written to disk or sent anywhere. (A `--dumpbackdrop` flag can dump the bitmap to `%TEMP%`, but it exists **only in Debug builds** and is compiled out of every release.)
+- **One network request, only on demand.** Clicking *Check for updates* performs `GET api.github.com/repos/.../releases/latest` with no payload and no identifiers. No telemetry, no ads, no background polling.
+- **Writes only to `%APPDATA%\Yisun`.** One optional registry value (`HKCU\...\Run\Yisun`) for autostart, removable from Settings.
+- **Global input hooks read coordinates only** (hot corner / middle double-click); no keystrokes are logged or transmitted.
+
 ## 构建
 
-需要 .NET 8 SDK（Windows 10 1809+ / Windows 11）。
+需要 .NET 8 SDK（Windows 10 **2004 / 内部版本 19041** 及以上 / Windows 11）。
 
 ```bash
 cd wpf/LaunchDeck.App
@@ -75,13 +101,22 @@ dotnet build -c Debug     # 编译
 dotnet run                # 启动
 ```
 
+跑测试（纯函数契约，不需要桌面会话；CI 跑的就是这一份）：
+
+```bash
+dotnet test tests/LaunchDeck.Tests
+```
+
 一键出发布物（绿色 zip + 安装包；安装包需 [Inno Setup 6](https://jrsoftware.org/isdl.php)）：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\build-release.ps1
-# → dist\Yisun-Portable-v2.9.0.zip
-# → dist\Yisun-Setup-v2.9.0.exe
+# → dist\Yisun-Portable-v2.9.1.zip
+# → dist\Yisun-Setup-v2.9.1.exe
 ```
+
+> 版本号只在 `wpf/LaunchDeck.App/LaunchDeck.App.csproj` 的 `<Version>` 里写一次，
+> exe 属性 / 安装包版本 / 产物文件名 / CI artifact 名全部由它派生（CI 会回读产物校验一致性）。
 
 图标重新生成（改设计才需要）：`python tools/make-icon.py`，输出 `Assets/app.ico`（16/24/32/48/64/128/256 七个尺寸，≤24px 自动切简化版）。
 
@@ -113,6 +148,11 @@ powershell -ExecutionPolicy Bypass -File tools\build-release.ps1
 | `installer/` | Inno Setup 脚本 + 简体中文语言包 + 绿色版说明模板 |
 | `tools/build-release.ps1` | 一键发版（publish → zip → Setup） |
 | `tools/make-icon.py` | 图标生成（squircle + 3×3 糖果块 + 中央闪电） |
+| `tests/LaunchDeck.Tests/` | 契约测试（布局几何 / 上限 / 迁移 / 语言解析 / 设计令牌不变量），`dotnet test` 直接跑 |
+| `DESIGN.md` | 设计规范：动效时长与曲线、字号阶梯、圆角与同心圆角公式、布局闭式规则、色彩 token |
+| `CONTRIBUTING.md` | 环境要求、构建与自检、分支与 PR 规范、PR 检查清单 |
+| `SECURITY.md` | 漏洞私密上报通道、Scope 表、抓屏与联网行为的事实说明 |
+| `.github/workflows/build.yml` | CI：构建（警告即错误）→ 测试 → 打包 → 版本一致性校验 → 上传产物 / tag 发 Release |
 | `docs/screenshots/` | README 截图 |
 
 > 版本台账、缺陷跟踪等内部过程资料不随开源仓库发布；问题反馈请用 [Issues](https://github.com/waynewu56-spec/yisun/issues) 或邮箱。

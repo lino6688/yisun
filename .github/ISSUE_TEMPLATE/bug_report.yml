@@ -1,0 +1,61 @@
+name: Bug 报告
+description: 一瞬的行为不对、崩溃、界面错位
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。**如果是安全问题，请不要用这个表单** —— 走 [SECURITY.md](../blob/main/SECURITY.md) 的私密通道。
+
+  - type: input
+    id: version
+    attributes:
+      label: 版本
+      description: 「关于」页显示的版本，或 exe 属性里的文件版本
+      placeholder: v2.9.1
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: 系统
+      options:
+        - Windows 11
+        - Windows 10 2004 及以上
+        - Windows 10 更早版本（不受支持）
+    validations:
+      required: true
+
+  - type: input
+    id: dpi
+    attributes:
+      label: 缩放与分辨率
+      description: 设置 → 系统 → 显示 → 缩放；多屏请都写上
+      placeholder: 2560×1440 @150%，单屏
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 越具体越好；能稳定复现的话请写清每一步
+      placeholder: |
+        1. 按热键唤起
+        2. 把图标拖到文件夹上停留 1 秒
+        3. 松手 → 图标消失
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望结果 / 实际结果
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 诊断日志（可选但很有用）
+      description: 文件在 `%APPDATA%\Yisun\launch.log`，贴出出问题前后 20 行即可。**贴之前请检查有没有你不想公开的路径或应用名。**
+      render: text

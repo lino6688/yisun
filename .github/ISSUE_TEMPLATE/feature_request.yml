@@ -1,0 +1,42 @@
+name: 功能建议
+description: 希望一瞬多一个能力，或某个交互更顺手
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 你遇到的是什么问题
+      description: 先说场景，再说方案 —— 「每次都要 X，很烦」比「加个 X 按钮」有用得多
+      placeholder: 我有 3 个显示器，副屏唤起不了，每次都要把鼠标挪回主屏
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 你希望怎么解决
+    validations:
+      required: true
+
+  - type: dropdown
+    id: scope
+    attributes:
+      label: 你估计这属于
+      options:
+        - 交互 / 手感
+        - 界面 / 视觉
+        - 设置项
+        - 性能 / 内存
+        - 多语言
+        - 其他
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: principles
+    attributes:
+      label: 请先确认（一瞬的几条硬约束）
+      options:
+        - label: 这个需求不需要管理员权限
+        - label: 这个需求不需要后台联网上传数据
+        - label: 我已经搜过 Issues，没有重复
