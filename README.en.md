@@ -36,11 +36,11 @@ If you're looking for a **Launchpad for Windows**, a **Start Menu replacement**,
 |---|---|
 | ![](docs/screenshots/folder-open.png) | ![](docs/screenshots/folder-2rows.png) |
 
-Settings window (card rows + toggle switches, dark title bar):
+Settings window (card rows + toggle switches, dark title bar) — also available fully in English:
 
-| General | Appearance |
+| General (English UI) | General (中文界面) |
 |---|---|
-| ![](docs/screenshots/settings-general.png) | ![](docs/screenshots/v270-appearance.png) |
+| ![](docs/screenshots/settings-general-en.png) | ![](docs/screenshots/settings-general.png) |
 | **Behavior** | **Sponsor** |
 | ![](docs/screenshots/settings-behavior.png) | ![](docs/screenshots/settings-sponsor.png) |
 | **About** | **Hidden list — one-click restore** |
