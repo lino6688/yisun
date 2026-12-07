@@ -147,6 +147,12 @@ public partial class MainWindow : Window
     // ---------------- FR-20 wiggle / FR-21 拖拽建文件夹状态 ----------------
     private bool _wiggleMode;
 
+    // 整理模式多选（Ctrl+单击）；拖起已选中项且数量>1 时整组移动
+    private readonly HashSet<AppEntry> _selected = new();
+    private List<AppEntry>? _dragSelection; // 本次拖拽要一起移动的条目（含主拖项），null/单 = 单拖
+    private bool _pressToggleSelect;        // 本次按下是 Ctrl 切换选中，不进入拖拽
+    private bool _multiSelectHintShown;
+
     // 图块按压/拖拽状态机：按压 → (移动>10px→拖拽) / (500ms→wiggle) / (松手→点击)
     private AppEntry? _pressEntry;
     private FrameworkElement? _pressTile;
@@ -1655,7 +1661,7 @@ public partial class MainWindow : Window
         switch (e.Key)
         {
             case Key.Escape:
-                // 退出顺序：搜索 → 文件夹展开视图 → wiggle → 隐藏网格
+                // 退出顺序：搜索 → 文件夹展开视图 → 多选 → wiggle → 隐藏网格
                 if (_searchMode)
                 {
                     ExitSearch();
@@ -1663,6 +1669,10 @@ public partial class MainWindow : Window
                 else if (FolderOverlay.Visibility == Visibility.Visible)
                 {
                     CloseFolder();
+                }
+                else if (_wiggleMode && _selected.Count > 0)
+                {
+                    ClearSelection();
                 }
                 else if (_wiggleMode)
                 {
@@ -1673,6 +1683,17 @@ public partial class MainWindow : Window
                     HideAnimated();
                 }
                 e.Handled = true;
+                break;
+            case Key.A:
+                // 整理模式 Ctrl+A：全选当前页非空位
+                if (_wiggleMode
+                    && FolderOverlay.Visibility != Visibility.Visible
+                    && !_searchMode
+                    && Keyboard.Modifiers.HasFlag(ModifierKeys.Control))
+                {
+                    SelectCurrentPage();
+                    e.Handled = true;
+                }
                 break;
             case Key.Up or Key.Down or Key.Left or Key.Right:
                 // 设计稿 a11y：方向键移动图标焦点（NFR-08 键盘全流程）
@@ -3270,10 +3291,24 @@ public partial class MainWindow : Window
         if (sender is not FrameworkElement fe || EntryOf(fe.DataContext) is not { } entry) return;
         if (entry.Kind == "hole") return; // 空位不可交互
 
+        _pressInFolderCard = IsInsideFolderCard(fe);
+        _pressToggleSelect = false;
+
+        // 整理模式 + Ctrl+单击：切换多选，不进入拖拽/长按
+        if (_wiggleMode
+            && !_pressInFolderCard
+            && FolderOverlay.Visibility != Visibility.Visible
+            && !_searchMode
+            && Keyboard.Modifiers.HasFlag(ModifierKeys.Control))
+        {
+            ToggleSelection(entry);
+            _pressToggleSelect = true;
+            return;
+        }
+
         _pressEntry = entry;
         _pressTile = fe;
         _pressPos = e.GetPosition(Root);
-        _pressInFolderCard = IsInsideFolderCard(fe);
         fe.CaptureMouse();
 
         _pressTimer ??= CreatePressTimer();
@@ -3433,6 +3468,14 @@ public partial class MainWindow : Window
         {
             UpdateFolderDragOpacity(Root.TranslatePoint(root, FolderCard));
             UpdateMemberReflow(Root.TranslatePoint(root, FolderMembers)); // 文件夹内拖拽也实时让位
+        }
+        else if (_dragSelection is { Count: > 1 })
+        {
+            // 多选整组拖：禁用合并/微开/入夹悬停，只跟手 + 边缘翻页
+            ClearHoverVisual();
+            CancelMergePreview();
+            var ptPageHost = Root.TranslatePoint(root, PageHost);
+            UpdateDragSpeed(ptPageHost);
         }
         else
         {
@@ -3616,6 +3659,12 @@ public partial class MainWindow : Window
     private void Item_MouseUp(object sender, System.Windows.Input.MouseButtonEventArgs e)
     {
         e.Handled = true;
+        if (_pressToggleSelect)
+        {
+            _pressToggleSelect = false;
+            return;
+        }
+
         var entry = _pressEntry;
         var tile = _pressTile;
         var wasDragging = _dragging;
@@ -3693,6 +3742,7 @@ public partial class MainWindow : Window
         _pressTile = null;
         _memberDropIndex = -1;
         HideGhost(tile);
+        _dragSelection = null;
         ClearReflow(immediate: true);
         ClearMemberReflow();
         ClearHoverVisual();
@@ -3733,6 +3783,23 @@ public partial class MainWindow : Window
         _pulseTimer?.Stop();
         _pulseTile = null;
 
+        // 多选整组拖：仅一层网格、非文件夹视图；拖的是已选中项且选中数>1
+        _dragSelection = null;
+        if (!_dragFromFolder
+            && FolderOverlay.Visibility != Visibility.Visible
+            && _pressEntry is { } press
+            && _selected.Count > 1
+            && _selected.Contains(press))
+        {
+            _dragSelection = OrderedSelection();
+            if (_dragSelection.Count <= 1) _dragSelection = null;
+        }
+        else if (_pressEntry is { } solo && !_selected.Contains(solo))
+        {
+            // 拖未选中项 → 清空多选，走单拖
+            ClearSelection();
+        }
+
         if (_pressTile is not null)
         {
             // 整理模式下图块挂着抖动旋转变换，别清掉（清了会突然停摆，且在无变化的落点上不会自动恢复）
@@ -3745,6 +3812,18 @@ public partial class MainWindow : Window
             _pressTile.BeginAnimation(OpacityProperty, null);
             _pressTile.Opacity = 0;
         }
+        // 多选：其余选中项原位半透明，提示会被一起带走
+        if (_dragSelection is { Count: > 1 } group && _pressEntry is { } primary)
+        {
+            foreach (var e in group)
+            {
+                if (ReferenceEquals(e, primary)) continue;
+                var t = GetTileFor(e);
+                if (t is null) continue;
+                t.BeginAnimation(OpacityProperty, null);
+                t.Opacity = 0.28;
+            }
+        }
         if (_pressEntry is { } entry)
         {
             // BUG-084：幽灵复用图块视觉 —— 应用显示原图标，文件夹显示毛玻璃 + 九宫格预览，
@@ -3756,7 +3835,16 @@ public partial class MainWindow : Window
         GhostScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
         GhostScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
         GhostScale.ScaleX = GhostScale.ScaleY = 1;
-        StartHoverTick();   // v2.2.0：40ms 心跳（换格滞回 + 静止补判）随拖拽起停
+        if (_dragSelection is { Count: > 1 } sel)
+        {
+            GhostCountText.Text = $"×{sel.Count}";
+            GhostCountBadge.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            GhostCountBadge.Visibility = Visibility.Collapsed;
+            StartHoverTick();   // 多选整组拖不做合并驻留心跳
+        }
         DragLayer.Visibility = Visibility.Visible;
         // V11-02（FR-62/63）：拖拽期幽灵每帧都在平移 —— 挂位图缓存，只光栅化一次
         ApplyDegraded(Ghost);
@@ -3854,13 +3942,20 @@ public partial class MainWindow : Window
         // v2.2.1（规则 5）：中心带 = 合并意图，幽灵往目标图标中心靠 45%，缩到 0.55 后正好
         // "叠在目标上方偏中"（紧凑叠加）。每帧直接算偏移、不用动画：拖动中网格是冻结的，
         // 吸附点固定，不会有"追不上"的滞后，也不会在进出中心带时弹一下。
-        if (_hoverCenterRoot is { } c && _hoverTile is not null && _hoverZone == DropZone.Center)
+        // 多选整组拖不做合并吸附。
+        if (_dragSelection is not { Count: > 1 }
+            && _hoverCenterRoot is { } c && _hoverTile is not null && _hoverZone == DropZone.Center)
         {
             cx += (c.X - cx) * GhostPullRatio;
             cy += (c.Y - cy) * GhostPullRatio;
         }
         GhostMove.X = cx - half;
         GhostMove.Y = cy - half;
+        if (GhostCountBadge.Visibility == Visibility.Visible)
+        {
+            GhostCountMove.X = cx + half - 10;
+            GhostCountMove.Y = cy - half - 6;
+        }
     }
 
     /// <summary>图块里图标图片的中心（Root 坐标）。幽灵叠加/蓄力框都按这个点对准，
@@ -3878,6 +3973,7 @@ public partial class MainWindow : Window
     private void HideGhost(FrameworkElement? tile)
     {
         DragLayer.Visibility = Visibility.Collapsed;
+        GhostCountBadge.Visibility = Visibility.Collapsed;
         // v2.2.0：拖拽收尾 —— 心跳/候选/幽灵遮挡度一并复位，别带到下一次拖拽
         _hoverTickTimer?.Stop();
         _hoverTickTimer = null;
@@ -3901,6 +3997,17 @@ public partial class MainWindow : Window
             // 与 BeginItemDrag 对称：动画可能还压着 Opacity（文件夹成员淡入），先摘掉再还原
             tile.BeginAnimation(OpacityProperty, null);
             tile.Opacity = 1;
+        }
+        // 多选其余项透明度在落库重建前先复位（重建也会刷新，这里防 AbortDrag 残留）
+        if (_dragSelection is { Count: > 1 } group)
+        {
+            foreach (var e in group)
+            {
+                var t = GetTileFor(e);
+                if (t is null) continue;
+                t.BeginAnimation(OpacityProperty, null);
+                t.Opacity = 1;
+            }
         }
     }
 
@@ -4953,6 +5060,13 @@ public partial class MainWindow : Window
     {
         var dropPt = e.GetPosition(PageHost);
 
+        // 多选整组：按相对顺序连续插入，禁用合并 / 入夹
+        if (_dragSelection is { Count: > 1 } group)
+        {
+            DropSelectionIntoGrid(dropPt, group, crossedPage);
+            return;
+        }
+
         // I-5 状态机 ①：合并预览已演出 → 松手即建文件夹
         if (mergeTarget is not null && !ReferenceEquals(mergeTarget, entry)
             && _slots.IndexOf(mergeTarget) >= 0)
@@ -4999,6 +5113,35 @@ public partial class MainWindow : Window
 
         // 空白处：放到最近的格位（后续条目顺延）
         CommitInsertAtSlot(entry, dropPt, crossedPage);
+    }
+
+    /// <summary>多选整组落到一层网格：抽出后按原相对顺序在落点连续插入。</summary>
+    private void DropSelectionIntoGrid(System.Windows.Point dropPt, List<AppEntry> ordered, bool crossedPage)
+    {
+        var dest = SlotIndexAt(dropPt);
+        if (dest < 0) dest = Math.Max(0, _slots.Count);
+
+        var pageSize = Math.Max(1, _cols * _rows);
+        var reflowFrom = SnapshotPageOrder();
+        var before = DeckSignature();
+        _slots = MultiSelectLayout.MoveBlock(
+            _slots,
+            ordered,
+            dest,
+            pageSize,
+            CreateHole,
+            static e => e.Kind == "hole");
+
+        while (_slots.Count > 0 && _slots[^1].Kind == "hole")
+            _slots.RemoveAt(_slots.Count - 1);
+
+        SaveFoldersFromGrid();
+        ClearSelection();
+        _dragSelection = null;
+        RefreshAfterStructureChange();
+        AnimateReflowFrom(reflowFrom);
+        LogLaunch($"[多选] 整组 {ordered.Count} 项插入格位 {dest}"
+            + $"{(crossedPage ? "（拖拽中翻页）" : "")}：{before} → {DeckSignature()}");
     }
 
     /// <summary>指针是否落在图块右半（中心带内再分左右：决定"插到目标前还是后"）</summary>
@@ -5572,6 +5715,8 @@ public partial class MainWindow : Window
     {
         if (entry.Kind == "hole") return; // 空位没有可删的内容
 
+        if (_selected.Remove(entry)) entry.IsSelected = false;
+
         if (entry.Kind == "folder")
         {
             var members = entry.Members ?? new List<AppEntry>();
@@ -5852,6 +5997,7 @@ public partial class MainWindow : Window
     private void ExitSearch()
     {
         if (!_searchMode) return;
+        ClearSelection();
         _searchDebounce?.Stop();
         _searchMode = false;
         _filtered = new List<AppEntry>();
@@ -6064,10 +6210,64 @@ public partial class MainWindow : Window
     private void ExitWiggle()
     {
         if (!_wiggleMode) return;
+        ClearSelection();
         _wiggleMode = false;
         WiggleBadgeVisibility = Visibility.Collapsed;
         ClearWiggle();
         LogLaunch("[wiggle] 退出整理模式");
+    }
+
+    // ---------------- 整理模式多选 ----------------
+
+    private void ToggleSelection(AppEntry entry)
+    {
+        if (entry.Kind == "hole") return;
+        if (_selected.Contains(entry))
+        {
+            _selected.Remove(entry);
+            entry.IsSelected = false;
+        }
+        else
+        {
+            _selected.Add(entry);
+            entry.IsSelected = true;
+            if (!_multiSelectHintShown && _selected.Count >= 2)
+            {
+                _multiSelectHintShown = true;
+                ShowToast(Loc.T("Main.Toast.MultiSelectHint"), 2200);
+            }
+        }
+        LogLaunch($"[多选] {(entry.IsSelected ? "选中" : "取消")} '{entry.Name}' → {_selected.Count} 项");
+    }
+
+    private void SelectCurrentPage()
+    {
+        var slice = PageSlice(_currentPage).Where(x => x.Kind != "hole").ToList();
+        foreach (var e in slice)
+        {
+            if (_selected.Add(e)) e.IsSelected = true;
+        }
+        if (slice.Count >= 2 && !_multiSelectHintShown)
+        {
+            _multiSelectHintShown = true;
+            ShowToast(Loc.T("Main.Toast.MultiSelectHint"), 2200);
+        }
+        LogLaunch($"[多选] Ctrl+A 当前页 → {_selected.Count} 项");
+    }
+
+    private void ClearSelection()
+    {
+        if (_selected.Count == 0) return;
+        foreach (var e in _selected) e.IsSelected = false;
+        _selected.Clear();
+        _dragSelection = null;
+    }
+
+    /// <summary>按 _slots 顺序取出当前选中项（排除 hole / 不在格位的）</summary>
+    private List<AppEntry> OrderedSelection()
+    {
+        if (_selected.Count == 0) return new List<AppEntry>();
+        return _slots.Where(s => s.Kind != "hole" && _selected.Contains(s)).ToList();
     }
 
     private void WiggleMenu_Click(object sender, RoutedEventArgs e)
