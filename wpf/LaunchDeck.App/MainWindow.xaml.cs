@@ -3762,6 +3762,8 @@ public partial class MainWindow : Window
     private void BeginItemDrag(System.Windows.Point startPos)
     {
         HideTileMenu();
+        // 边缘翻页动画若未完全归零，页 TranslateTransform 残留会让槽位命中整格偏移
+        SnapPageOffsetForHitTest();
         _dragging = true;
         _dragSpeed = 0;
         _lastDragAt = DateTime.MinValue;
@@ -4047,10 +4049,44 @@ public partial class MainWindow : Window
     private const double AppZoneScale = 1.15;
 
     /// <summary>
-    /// 图块所在格位的左上角（PageHost 坐标）。**不能用 TranslatePoint** —— 它会把图块的
+    /// 当前页网格左上角（PageHost 坐标）。必须取 ActivePage 的真实变换后位置 ——
+    /// 翻页槽带 TranslateTransform，若仍用 (PageHost.W−blockW)/2 估算，页未完全归零时
+    /// 会整格偏移，表现为"对准目标没反应、对准左边一格才有反应"。
+    /// </summary>
+    private System.Windows.Point GridOriginInPageHost()
+    {
+        var page = ActivePage;
+        if (page is { IsVisible: true, ActualWidth: > 0 })
+        {
+            try { return page.TranslatePoint(new System.Windows.Point(0, 0), PageHost); }
+            catch { /* 未接入可视树 */ }
+        }
+        var blockW = double.IsNaN(GridBlockW) || GridBlockW <= 0 ? _cols * CellW : GridBlockW;
+        var blockH = double.IsNaN(GridBlockH) || GridBlockH <= 0 ? _rows * CellH : GridBlockH;
+        return new System.Windows.Point(
+            (PageHost.ActualWidth - blockW) / 2,
+            (PageHost.ActualHeight - blockH) / 2);
+    }
+
+    /// <summary>拖拽开始时若页偏移已接近整数，钉死变换，避免命中坐标差半格/一格。</summary>
+    private void SnapPageOffsetForHitTest()
+    {
+        if (!_slicesReady) return;
+        if (Math.Abs(_pageOffset - _currentPage) >= 0.02
+            || Math.Abs(_offsetTarget - _currentPage) >= 0.02) return;
+        _pageOffset = _currentPage;
+        _offsetTarget = _currentPage;
+        for (var i = 0; i < _slices.Length; i++)
+        {
+            if (_slicePage[i] == _currentPage) _sliceTx[i].X = 0;
+        }
+    }
+
+    /// <summary>
+    /// 图块所在格位的左上角（PageHost 坐标）。**不能用图块 TranslatePoint** —— 它会把图块的
     /// RenderTransform（让位 / 互换预览的 Shift、hover 的 Scale）算进去，图块被推开一格后
     /// 同一指针会被判成另一个分区，松手时位移归零又变回来（R6 就是守着这一点）。
-    /// 槽位坐标只依赖数据（_slots + 网格尺寸），与动画彻底解耦。
+    /// 页级翻页位移则必须计入（见 <see cref="GridOriginInPageHost"/>）。
     /// </summary>
     private System.Windows.Point SlotOriginOf(FrameworkElement tile)
     {
@@ -4060,11 +4096,10 @@ public partial class MainWindow : Window
         if (abs >= 0 && _cols > 0 && _rows > 0 && abs / pageSize == _currentPage)
         {
             var idx = abs - _currentPage * pageSize;
-            var blockW = double.IsNaN(GridBlockW) || GridBlockW <= 0 ? _cols * CellW : GridBlockW;
-            var blockH = double.IsNaN(GridBlockH) || GridBlockH <= 0 ? _rows * CellH : GridBlockH;
-            var ox = (PageHost.ActualWidth - blockW) / 2;
-            var oy = (PageHost.ActualHeight - blockH) / 2;
-            return new System.Windows.Point(ox + (idx % _cols) * CellW, oy + (idx / _cols) * CellH);
+            var origin = GridOriginInPageHost();
+            return new System.Windows.Point(
+                origin.X + (idx % _cols) * CellW,
+                origin.Y + (idx / _cols) * CellH);
         }
         return tile.TranslatePoint(new System.Windows.Point(0, 0), PageHost);
     }
@@ -4432,7 +4467,8 @@ public partial class MainWindow : Window
     private const double GhostMergeOpacity = 0.85;
 
     /// <summary>幽灵向目标图标中心靠拢的比例（0 = 完全跟手，1 = 吸附到图标中心）</summary>
-    private const double GhostPullRatio = 0.45;
+    // v2.9.2：0.45→0.25 —— 拉太狠时幽灵叠在目标上、指针却还在左邻格，用户以为"对准了"其实没命中
+    private const double GhostPullRatio = 0.25;
 
     /// <summary>
     /// v2.2.1（规则 7）：锁定后被拖图标"缩进那个格子"—— 缩到 0.14 并淡到 0，
@@ -4748,13 +4784,9 @@ public partial class MainWindow : Window
         var pageSize = Math.Max(1, _cols * _rows);
         if (_cols <= 0 || _rows <= 0) return _currentPage * pageSize;
 
-        var blockW = double.IsNaN(GridBlockW) || GridBlockW <= 0 ? _cols * CellW : GridBlockW;
-        var blockH = double.IsNaN(GridBlockH) || GridBlockH <= 0 ? _rows * CellH : GridBlockH;
-        var originX = (PageHost.ActualWidth - blockW) / 2;
-        var originY = (PageHost.ActualHeight - blockH) / 2;
-
-        var col = (int)Math.Round((ptPageHost.X - originX - CellW / 2) / Math.Max(1, CellW), MidpointRounding.AwayFromZero);
-        var row = (int)Math.Round((ptPageHost.Y - originY - CellH / 2) / Math.Max(1, CellH), MidpointRounding.AwayFromZero);
+        var origin = GridOriginInPageHost();
+        var col = (int)Math.Round((ptPageHost.X - origin.X - CellW / 2) / Math.Max(1, CellW), MidpointRounding.AwayFromZero);
+        var row = (int)Math.Round((ptPageHost.Y - origin.Y - CellH / 2) / Math.Max(1, CellH), MidpointRounding.AwayFromZero);
         col = Math.Clamp(col, 0, _cols - 1);
         row = Math.Clamp(row, 0, _rows - 1);
         return _currentPage * pageSize + row * _cols + col;
@@ -5356,10 +5388,9 @@ public partial class MainWindow : Window
     {
         var blockW = double.IsNaN(GridBlockW) || GridBlockW <= 0 ? _cols * CellW : GridBlockW;
         var blockH = double.IsNaN(GridBlockH) || GridBlockH <= 0 ? _rows * CellH : GridBlockH;
-        var originX = (PageHost.ActualWidth - blockW) / 2;
-        var originY = (PageHost.ActualHeight - blockH) / 2;
-        return ptPageHost.X < originX || ptPageHost.X > originX + blockW
-            || ptPageHost.Y < originY || ptPageHost.Y > originY + blockH;
+        var origin = GridOriginInPageHost();
+        return ptPageHost.X < origin.X || ptPageHost.X > origin.X + blockW
+            || ptPageHost.Y < origin.Y || ptPageHost.Y > origin.Y + blockH;
     }
 
     /// <summary>指定页已放置的条目数（不含空位）</summary>
