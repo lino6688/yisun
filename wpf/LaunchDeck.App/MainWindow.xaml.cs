@@ -4116,33 +4116,37 @@ public partial class MainWindow : Window
 
     private DropZone ZoneOf(FrameworkElement tile, System.Windows.Point ptPageHost)
     {
+        var hit = EntryOf(tile.DataContext);
+        var origin = SlotOriginOf(tile);
+
+        // v2.9.2：文件夹按整格判定（含格间隙），命中即 Center=放入。
+        // 必须在 Outside 之前：原点稍偏时旧逻辑先 Outside，随后仍带回文件夹，
+        // DropIntoGrid 把 Outside 当侧带 →「插到文件夹左侧」。
+        if (hit is { Kind: "folder" })
+        {
+            var cw = Math.Max(1, CellW);
+            var ch = Math.Max(1, CellH);
+            var pad = Math.Max(8, Math.Min(cw, ch) * 0.12);
+            var fx = ptPageHost.X - origin.X;
+            var fy = ptPageHost.Y - origin.Y;
+            if (fx < -pad || fy < -pad || fx > cw + pad || fy > ch + pad)
+                return DropZone.Outside;
+            return DropZone.Center;
+        }
+
         var w = tile.ActualWidth;
         var h = tile.ActualHeight;
         if (w <= 0 || h <= 0) return DropZone.Center;
-        // 分区一律按**槽位坐标**算（SlotOriginOf），不量图块当前位置：
-        // TranslatePoint 会把图块自身的 RenderTransform（让位/预览的 Shift）算进去，
-        // 让位一格后同一指针会被判成另一个分区（R6 守着这一点）。
-        var origin = SlotOriginOf(tile);
-        // 图块在格内居中：格位原点补上留白的一半，分区边界才落在图块真实左右边上
+        // 分区一律按槽位坐标算（SlotOriginOf），不量图块当前位置。
         if (CellW > w) origin.X += (CellW - w) / 2;
         if (CellH > h) origin.Y += (CellH - h) / 2;
         var lx = ptPageHost.X - origin.X;
         var ly = ptPageHost.Y - origin.Y;
-        // 已经挪出图块本体（格间隙）：既不是"放到它上面"，也不是插到它左右
         if (lx < -2 || ly < -2 || lx > w + 2 || ly > h + 2) return DropZone.Outside;
 
-        // v2.1.2：中心带 = 图标矩形在竖直方向的投影（宽度 = IconSize，与标签行同宽居中）。
-        // 边界就是图标的左右边：看得见、猜得到，不用记"48%"这种不可见的阈值。
         var icon = IconSize > 0 && IconSize < w ? IconSize : w;
         var cx = w / 2;
-        var half = icon / 2;
-        var hit = EntryOf(tile.DataContext);
-        // v2.9.2：文件夹格内任意位置 = 放入意图（不再分左右带）。
-        // 侧带「插到旁边」请对准左右邻格；否则中心带稍偏就变成 PlaceEntryBeside，
-        // 部分页（空洞多/末列）几乎永远等不到微开。
-        if (hit is { Kind: "folder" }) return DropZone.Center;
-        // v2.9.2：应用目标略放宽到 1.15，降低合并热区过窄导致的"无反应"。
-        half = Math.Min(w / 2, half * AppZoneScale);
+        var half = Math.Min(w / 2, icon / 2 * AppZoneScale);
         if (lx >= cx - half && lx <= cx + half) return DropZone.Center;
         return lx < cx ? DropZone.Left : DropZone.Right;
     }
@@ -5139,31 +5143,24 @@ public partial class MainWindow : Window
         // 组合动作（合并成文件夹 / 放进文件夹）必须"看到预览或掀开"才生效，见上面的状态机。
         var (dropTarget, dropZone, dropTile) = ResolveDropTargetEx(dropPt, entry, tile);
 
-        // v2.9.2：应用丢到文件夹格上 → 放入（文件夹 ZoneOf 恒为 Center；
-        // 已微开时即使命中测试偏到邻格，仍按 peek 回收）。
+        // v2.9.2 硬约束：应用 → 文件夹 = 并入，绝不 PlaceEntryBeside。
+        // 日志里反复出现「插到 '未命名文件夹' 的左侧」就是 Outside/Left 分区把放入打成换位。
         if (entry.Kind != "folder")
         {
-            if (dropTarget is { Kind: "folder" } && dropZone == DropZone.Center
-                && _slots.IndexOf(dropTarget) >= 0)
+            var folderHit = ResolveFolderDropTarget(dropPt, entry, tile, dropTarget, peekTarget);
+            if (folderHit is not null)
             {
-                AddToFolder(dropTarget, entry);
-                return;
-            }
-            if (peekTarget is { Kind: "folder" }
-                && _slots.IndexOf(peekTarget) >= 0
-                && IsDropStillOnPeekFolder(dropPt, entry, tile, peekTarget))
-            {
-                AddToFolder(peekTarget, entry);
+                LogLaunch($"[拖拽] '{entry.Name}' 命中文件夹 '{folderHit.Name}'（zone={dropZone}）→ 并入");
+                AddToFolder(folderHit, entry);
                 return;
             }
         }
 
         if (dropTarget is not null && !ReferenceEquals(dropTarget, entry))
         {
-            if (dropZone == DropZone.Center)
+            if (dropZone == DropZone.Center || dropZone == DropZone.Outside)
             {
-                // 中心带与空白落点走**同一条**落库路径（SlotIndexAt = 预览用的几何格位），
-                // 这样"拖动中演的顺序"与"松手后的顺序"由同一个函数决定，不可能再分叉。
+                // Outside 也按插入格位处理，避免再退化成「插到左侧」
                 CommitInsertAtSlot(entry, dropPt, crossedPage);
                 return;
             }
@@ -5175,6 +5172,43 @@ public partial class MainWindow : Window
         CommitInsertAtSlot(entry, dropPt, crossedPage);
     }
 
+    /// <summary>松手时解析「要并入的文件夹」：直接命中 / 微开残留 / 当前格 / 左右邻格。</summary>
+    private AppEntry? ResolveFolderDropTarget(
+        System.Windows.Point dropPt,
+        AppEntry dragged,
+        FrameworkElement? excludeTile,
+        AppEntry? dropTarget,
+        AppEntry? peekTarget)
+    {
+        if (dropTarget is { Kind: "folder" } && _slots.IndexOf(dropTarget) >= 0)
+            return dropTarget;
+        if (peekTarget is { Kind: "folder" } && _slots.IndexOf(peekTarget) >= 0
+            && IsDropStillOnPeekFolder(dropPt, dragged, excludeTile, peekTarget))
+            return peekTarget;
+
+        var slot = SlotIndexAt(dropPt);
+        if (slot >= 0 && slot < _slots.Count)
+        {
+            var at = _slots[slot];
+            if (at.Kind == "folder" && !ReferenceEquals(at, dragged)) return at;
+
+            // 热区仍偏一格时：左右邻格若是文件夹也收
+            foreach (var delta in new[] { -1, 1 })
+            {
+                var n = slot + delta;
+                if (n < 0 || n >= _slots.Count) continue;
+                if (n / Math.Max(1, _cols * _rows) != slot / Math.Max(1, _cols * _rows)) continue;
+                var nb = _slots[n];
+                if (nb.Kind == "folder" && !ReferenceEquals(nb, dragged))
+                {
+                    LogLaunch($"[拖拽] 格位 {slot} 邻格 {n} 是文件夹 '{nb.Name}'（偏格容错）");
+                    return nb;
+                }
+            }
+        }
+        return null;
+    }
+
     /// <summary>松手时指针是否仍对着已微开的文件夹（任意分区 / 该格间隙均算）。</summary>
     private bool IsDropStillOnPeekFolder(
         System.Windows.Point dropPt, AppEntry dragged, FrameworkElement? excludeTile, AppEntry peekFolder)
@@ -5182,7 +5216,14 @@ public partial class MainWindow : Window
         var (dropTarget, _, _) = ResolveDropTargetEx(dropPt, dragged, excludeTile);
         if (ReferenceEquals(dropTarget, peekFolder)) return true;
         var slot = SlotIndexAt(dropPt);
-        return slot >= 0 && slot < _slots.Count && ReferenceEquals(_slots[slot], peekFolder);
+        if (slot >= 0 && slot < _slots.Count && ReferenceEquals(_slots[slot], peekFolder)) return true;
+        // 偏一格容错
+        foreach (var delta in new[] { -1, 1 })
+        {
+            var n = slot + delta;
+            if (n >= 0 && n < _slots.Count && ReferenceEquals(_slots[n], peekFolder)) return true;
+        }
+        return false;
     }
 
     /// <summary>多选整组落到一层网格：抽出后按原相对顺序在落点连续插入。</summary>
@@ -5264,6 +5305,13 @@ public partial class MainWindow : Window
     /// <summary>左右窄带插入 + 补位动效（插到目标前/后，其余条目顺移一格）</summary>
     private void PlaceEntryBesideAnimated(AppEntry entry, AppEntry target, bool after)
     {
+        // 应用绝不「插到文件夹旁边」——那是拖入失败的主诉
+        if (entry.Kind != "folder" && target.Kind == "folder")
+        {
+            LogLaunch($"[拖拽] 拦截 PlaceEntryBeside → 改并入 '{target.Name}'");
+            AddToFolder(target, entry);
+            return;
+        }
         var reflowFrom = SnapshotPageOrder();
         if (!PlaceEntryBeside(entry, target, after)) return;
         RefreshAfterStructureChange();
@@ -5321,6 +5369,8 @@ public partial class MainWindow : Window
             t = null;
         if (t is not null && tileFirst is not null)
         {
+            // 文件夹：分区强制 Center，避免 Outside/Left 落入 PlaceEntryBeside
+            if (t.Kind == "folder") return (t, DropZone.Center, tileFirst);
             var zone0 = ZoneOf(tileFirst, dropPt);
             if (zone0 != DropZone.Outside) return (t, zone0, tileFirst);
         }
@@ -5330,6 +5380,7 @@ public partial class MainWindow : Window
         if (ReferenceEquals(t, dragged) || t?.Kind == "hole") t = null;
         if (t is not null)
         {
+            if (t.Kind == "folder") return (t, DropZone.Center, target);
             var zone = target is null ? DropZone.Center : ZoneOf(target, dropPt);
             return (t, zone, target);
         }
