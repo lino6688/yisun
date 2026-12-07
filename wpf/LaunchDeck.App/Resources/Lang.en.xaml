@@ -191,6 +191,7 @@
     <sys:String x:Key="Main.Menu.Remove">Remove</sys:String>
     <sys:String x:Key="Main.Folder.Untitled">Untitled folder</sys:String>
     <sys:String x:Key="Main.Folder.RenameTip">Click to rename</sys:String>
+    <sys:String x:Key="Main.Toast.MergeHint">Release to merge into a folder</sys:String>
     <sys:String x:Key="Main.Status">{0} items · page {1}/{2} · {3}</sys:String>
     <sys:String x:Key="Main.Status.Searching">Searching: {0} results · </sys:String>
     <sys:String x:Key="Main.Status.Scanning">Scanning…</sys:String>

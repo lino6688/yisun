@@ -3320,13 +3320,12 @@ public partial class MainWindow : Window
         t.Tick += (_, _) =>
         {
             t.Stop();
+            // v2.9.2：已开始拖拽则绝不进整理；也不提前 ReleaseMouseCapture（否则 500ms 后拖不动）
             if (_pressEntry is null || _dragging) return;
 
             _pulseTimer?.Stop();
             _pulseTile = null;
             var tile = _pressTile;
-            tile?.ReleaseMouseCapture();
-            _pressTile = null;
 
             // I-1 ③达阈值：先"拎起"到 1.08，再进入整理模式（wiggle 会接管旋转，留一点时间让抬升被看见）
             if (tile is not null && !_wiggleMode) AnimateScale(tile, 1.08, DesignTokens.MotionBase);
@@ -3335,7 +3334,9 @@ public partial class MainWindow : Window
             lift.Tick += (_, _) =>
             {
                 lift.Stop();
-                if (_dragging) return; // 期间已经开始拖拽 → 不走整理模式
+                if (_dragging || _pressEntry is null) return; // 期间已经开始拖拽 → 不走整理模式
+                // 仅在确认进入整理时才释放捕获；保留 _pressTile 供 EnterWiggle 使用
+                tile?.ReleaseMouseCapture();
                 EnterWiggle();         // FR-20：长按 ≥500ms 进入整理模式
             };
             lift.Start();
@@ -3360,7 +3361,10 @@ public partial class MainWindow : Window
             var dy = pos.Y - _pressPos.Y;
             if (Math.Abs(dx) > 10 || Math.Abs(dy) > 10)
             {
+                // v2.9.2：位移过阈值即作废长按进整理，避免与拖拽合并抢手势
                 _pressTimer?.Stop();
+                _pulseTimer?.Stop();
+                _pulseTile = null;
                 // 搜索结果是过滤视图，顺序 ≠ 真实格位：拖拽重排会打乱布局，直接不允许
                 if (_searchMode) return;
                 BeginItemDrag(pos);
@@ -3913,6 +3917,9 @@ public partial class MainWindow : Window
     /// <summary>文件夹目标的中心带放大倍数（v2.1.8 / BUG-123：热区对齐"看起来能放进去"的范围）</summary>
     private const double FolderZoneScale = 1.4;
 
+    /// <summary>应用目标中心带放大倍数（v2.9.2：略放宽，减少"叠在图标上却判成侧带/只换位"）</summary>
+    private const double AppZoneScale = 1.15;
+
     /// <summary>
     /// 图块所在格位的左上角（PageHost 坐标）。**不能用 TranslatePoint** —— 它会把图块的
     /// RenderTransform（让位 / 互换预览的 Shift、hover 的 Scale）算进去，图块被推开一格后
@@ -3962,8 +3969,12 @@ public partial class MainWindow : Window
         // 文件夹在图块里只占图标那么大一块，用户"把应用拖到文件夹上"经常落在它左右两侧，
         // 被判成"插到它旁边"：既等不到微开，松手也是换位（"极易触发换位而非放入"）。
         // 放大后这段区域仍按插入顺延落库（未驻留时 Left 与 Center 的结果本来就一样），不改变语义。
-        if (EntryOf(tile.DataContext) is { Kind: "folder" })
+        // v2.9.2：应用目标也略放宽到 1.15，降低合并热区过窄导致的"无反应"。
+        var hit = EntryOf(tile.DataContext);
+        if (hit is { Kind: "folder" })
             half = Math.Min(w / 2, half * FolderZoneScale);
+        else
+            half = Math.Min(w / 2, half * AppZoneScale);
         if (lx >= cx - half && lx <= cx + half) return DropZone.Center;
         return lx < cx ? DropZone.Left : DropZone.Right;
     }
@@ -4183,10 +4194,13 @@ public partial class MainWindow : Window
         // v2.2.2（方案 v1.2 / 规则 2、规则 7）：**充能 = 目标自己的慢放大**，不画任何描边。
         // 中心带（合并/放入意图）= 1.0 → 1.06 在整段驻留里渐进；侧带（插到旁边）= 立刻 1.03 小反馈。
         // 旧版的白色蓄力圈（MergeRing）已按用户要求整体删除。
-        if (!_wiggleMode)
+        // v2.9.2：整理模式（wiggle）也要跑充能——否则用户长按进整理后再拖，看起来完全没反应。
+        if (_hoverZone == DropZone.Center)
+            ChargeTile(tile, tEntry.Kind == "folder" ? FolderPeekMs : MergePreviewDelayMs);
+        else
         {
-            if (_hoverZone == DropZone.Center) ChargeTile(tile, tEntry.Kind == "folder" ? FolderPeekMs : MergePreviewDelayMs);
-            else { StopCharge(); AnimateScale(tile, SideBandFeedbackScale, DesignTokens.MotionFast); }
+            StopCharge();
+            if (!_wiggleMode) AnimateScale(tile, SideBandFeedbackScale, DesignTokens.MotionFast);
         }
 
         // 换到非文件夹目标：上一个是文件夹的话要把"掀开"收回去（同格内移动不触发，防闪）
@@ -4197,9 +4211,10 @@ public partial class MainWindow : Window
         if (dragged.Kind == "folder") return;
 
         // 拖的是应用，落点是文件夹：停 300ms 微开（松手即放入），停 600ms 自动展开二层。
+        // v2.9.2：整理模式下同样允许放入已有文件夹（对齐 macOS Launchpad）。
         if (tEntry.Kind == "folder")
         {
-            if (_wiggleMode || _openFolder is not null) { StopCharge(); return; }
+            if (_openFolder is not null) { StopCharge(); return; }
             _dwellEntry = tEntry;
             StartFolderPeekTimer(tile, tEntry);
             StartFolderSpringTimer(tile, tEntry);
@@ -4207,7 +4222,7 @@ public partial class MainWindow : Window
         }
 
         // 应用落应用：驻留 600ms 充能满 → 演出合并预览（没看到预览就不会合并）
-        if (_wiggleMode) return;
+        // v2.9.2：整理模式也允许合并（此前 if (_wiggleMode) return 导致长按后再拖永远建不成文件夹）
         _dwellEntry = tEntry;
         StartMergePreviewTimer(tile, tEntry);
     }
@@ -4306,6 +4321,8 @@ public partial class MainWindow : Window
 
     private void StartMergePreviewTimer(FrameworkElement tile, AppEntry target)
     {
+        // v2.9.2：一进入合并驻留就给可见提示（充能缩放仍偏弱时用户也能知道在等什么）
+        ShowToast(Loc.T("Main.Toast.MergeHint"), 1600);
         var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(MergePreviewDelayMs) };
         _mergeTimer = t;
         t.Tick += (_, _) =>
@@ -4374,7 +4391,7 @@ public partial class MainWindow : Window
     /// </summary>
     private void ChargeTile(FrameworkElement tile, int dwellMs)
     {
-        if (_wiggleMode) return;
+        // v2.9.2：整理模式也充能（缩放与抖动旋转不在同一轴，可并存）
         _chargeTile = tile;
         var v = VisualOf(tile);
 
@@ -4413,15 +4430,15 @@ public partial class MainWindow : Window
         var tile = _chargeTile;
         _chargeTile = null;
         if (tile is null) return;
-        if (_wiggleMode) return;
+        // v2.9.2：整理模式也要把充能缩回，否则目标会卡在 1.12
         AnimateScale(tile, to, DesignTokens.MotionFast);
     }
 
     /// <summary>立刻反馈档（充能头 120ms 到这里）</summary>
-    private const double DwellChargeKick = 1.02;
+    private const double DwellChargeKick = 1.04;
 
-    /// <summary>充能满档 = 普通 hover 的 1.06（方案规则 2：目标微放大至 1.06）</summary>
-    private const double DwellChargeScale = 1.06;
+    /// <summary>充能满档（v2.9.2：1.06→1.12，原先 6% 太弱，用户反馈"停 0.6s 完全没反应"）</summary>
+    private const double DwellChargeScale = 1.12;
 
     /// <summary>侧带（插到旁边）的即时反馈档：比 hover 小一点，避免和"要合并"混淆</summary>
     private const double SideBandFeedbackScale = 1.03;
