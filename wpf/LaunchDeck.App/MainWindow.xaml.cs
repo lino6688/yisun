@@ -3599,7 +3599,9 @@ public partial class MainWindow : Window
             _dragPageChanged = true;
             ClearHoverVisual();
             SetEdgeHint(0, 0);
-            GoToPage(target, animate: true);
+            // 拖拽中翻页用瞬间落位：动画中页变换未归零会导致槽位命中偏格
+            GoToPage(target, animate: false);
+            SnapPageOffsetForHitTest();
             return;
         }
         _edgeArmed = false;
@@ -3607,7 +3609,8 @@ public partial class MainWindow : Window
         ClearHoverVisual();
         SetEdgeHint(0, 0);
         LogLaunch($"[拖拽] 边缘停留 {dwell:F0}ms → 第 {target + 1}/{_pageCount} 页");
-        GoToPage(target, animate: true);
+        GoToPage(target, animate: false);
+        SnapPageOffsetForHitTest();
     }
 
     /// <summary>边缘蓄力光带：dir<0 左、>0 右、0 隐藏；progress 0~1 驱动亮度与长度</summary>
@@ -4049,13 +4052,20 @@ public partial class MainWindow : Window
     private const double AppZoneScale = 1.15;
 
     /// <summary>
-    /// 当前页网格左上角（PageHost 坐标）。必须取 ActivePage 的真实变换后位置 ——
-    /// 翻页槽带 TranslateTransform，若仍用 (PageHost.W−blockW)/2 估算，页未完全归零时
-    /// 会整格偏移，表现为"对准目标没反应、对准左边一格才有反应"。
+    /// 当前页网格左上角（PageHost 坐标）。必须取「装载 _currentPage 的那一槽」的真实变换后位置 ——
+    /// 翻页槽带 TranslateTransform；ActivePage 回退到 PageA 时可能指错页。
     /// </summary>
     private System.Windows.Point GridOriginInPageHost()
     {
-        var page = ActivePage;
+        ItemsControl? page = null;
+        if (_slicesReady)
+        {
+            for (var i = 0; i < _slices.Length; i++)
+            {
+                if (_slicePage[i] == _currentPage) { page = _slices[i]; break; }
+            }
+        }
+        page ??= ActivePage;
         if (page is { IsVisible: true, ActualWidth: > 0 })
         {
             try { return page.TranslatePoint(new System.Windows.Point(0, 0), PageHost); }
@@ -4126,16 +4136,13 @@ public partial class MainWindow : Window
         var icon = IconSize > 0 && IconSize < w ? IconSize : w;
         var cx = w / 2;
         var half = icon / 2;
-        // v2.1.8（BUG-123）：文件夹的中心带放大到 1.4 倍（对齐 Launchpad 的吸附圈）——
-        // 文件夹在图块里只占图标那么大一块，用户"把应用拖到文件夹上"经常落在它左右两侧，
-        // 被判成"插到它旁边"：既等不到微开，松手也是换位（"极易触发换位而非放入"）。
-        // 放大后这段区域仍按插入顺延落库（未驻留时 Left 与 Center 的结果本来就一样），不改变语义。
-        // v2.9.2：应用目标也略放宽到 1.15，降低合并热区过窄导致的"无反应"。
         var hit = EntryOf(tile.DataContext);
-        if (hit is { Kind: "folder" })
-            half = Math.Min(w / 2, half * FolderZoneScale);
-        else
-            half = Math.Min(w / 2, half * AppZoneScale);
+        // v2.9.2：文件夹格内任意位置 = 放入意图（不再分左右带）。
+        // 侧带「插到旁边」请对准左右邻格；否则中心带稍偏就变成 PlaceEntryBeside，
+        // 部分页（空洞多/末列）几乎永远等不到微开。
+        if (hit is { Kind: "folder" }) return DropZone.Center;
+        // v2.9.2：应用目标略放宽到 1.15，降低合并热区过窄导致的"无反应"。
+        half = Math.Min(w / 2, half * AppZoneScale);
         if (lx >= cx - half && lx <= cx + half) return DropZone.Center;
         return lx < cx ? DropZone.Left : DropZone.Right;
     }
@@ -4234,7 +4241,7 @@ public partial class MainWindow : Window
 
     /// <summary>同一枚目标上换了分区（中心带 ↔ 左右带）：
     /// 应用：滑到左右带 = 意图改成"插到它旁边"，驻留/合并预览取消。
-    /// 文件夹：已微开后微移到侧带仍保持"放入"承诺（否则极易松手变成插到旁边）。</summary>
+    /// 文件夹：格内恒为 Center（见 ZoneOf），此分支基本只对应用生效。</summary>
     private void UpdateHoverZone(DropZone zone)
     {
         var wasCenter = _hoverZone == DropZone.Center;
@@ -4243,11 +4250,10 @@ public partial class MainWindow : Window
         {
             RefreshGhostLook();   // 中心带 → 侧带：幽灵从 0.55 叠加回到 1.0 跟手
             var hoverEntry = _hoverTile is null ? null : EntryOf(_hoverTile.DataContext);
-            // v2.9.2：同一文件夹上侧带抖动不再拆掉微开 —— 日志里大量"微开后插到左侧"即此
-            if (hoverEntry?.Kind == "folder" && ReferenceEquals(_peekTarget, hoverEntry))
+            // 防守：若仍落在文件夹上（旧路径/外部调用），侧带不拆微开与放入计时
+            if (hoverEntry?.Kind == "folder")
             {
                 _mergeTimer?.Stop();
-                _folderHoverTimer?.Stop(); // 侧带不再自动展开二层，避免误开
                 return;
             }
             _dwellEntry = null;
@@ -5116,16 +5122,6 @@ public partial class MainWindow : Window
             return;
         }
 
-        // v2.9.2：已微开的文件夹 → 松手即放入，不要求仍停在中心带。
-        // 否则指针微偏到 Left/Right 会走 PlaceEntryBeside，表现为"拖入文件夹又不能用了"。
-        if (entry.Kind != "folder" && peekTarget is { Kind: "folder" }
-            && _slots.IndexOf(peekTarget) >= 0
-            && IsDropStillOnPeekFolder(dropPt, entry, tile, peekTarget))
-        {
-            AddToFolder(peekTarget, entry);
-            return;
-        }
-
         // BUG-075：松手点落在网格块外（最后一页放不下）且本页已满 → 不把后续图标整体
         // 后移挤乱之前的排布，直接新开一页接住这个图标
         if (entry.Kind != "folder"
@@ -5142,6 +5138,26 @@ public partial class MainWindow : Window
         //   未命中（格间隙/空白格）→ 同上，放到最近格位
         // 组合动作（合并成文件夹 / 放进文件夹）必须"看到预览或掀开"才生效，见上面的状态机。
         var (dropTarget, dropZone, dropTile) = ResolveDropTargetEx(dropPt, entry, tile);
+
+        // v2.9.2：应用丢到文件夹格上 → 放入（文件夹 ZoneOf 恒为 Center；
+        // 已微开时即使命中测试偏到邻格，仍按 peek 回收）。
+        if (entry.Kind != "folder")
+        {
+            if (dropTarget is { Kind: "folder" } && dropZone == DropZone.Center
+                && _slots.IndexOf(dropTarget) >= 0)
+            {
+                AddToFolder(dropTarget, entry);
+                return;
+            }
+            if (peekTarget is { Kind: "folder" }
+                && _slots.IndexOf(peekTarget) >= 0
+                && IsDropStillOnPeekFolder(dropPt, entry, tile, peekTarget))
+            {
+                AddToFolder(peekTarget, entry);
+                return;
+            }
+        }
+
         if (dropTarget is not null && !ReferenceEquals(dropTarget, entry))
         {
             if (dropZone == DropZone.Center)
