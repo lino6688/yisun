@@ -4198,7 +4198,8 @@ public partial class MainWindow : Window
     }
 
     /// <summary>同一枚目标上换了分区（中心带 ↔ 左右带）：
-    /// 滑到左右带 = 意图改成"插到它旁边"，驻留/圈/微开全部取消；滑回中心带则重新起计时。</summary>
+    /// 应用：滑到左右带 = 意图改成"插到它旁边"，驻留/合并预览取消。
+    /// 文件夹：已微开后微移到侧带仍保持"放入"承诺（否则极易松手变成插到旁边）。</summary>
     private void UpdateHoverZone(DropZone zone)
     {
         var wasCenter = _hoverZone == DropZone.Center;
@@ -4206,6 +4207,14 @@ public partial class MainWindow : Window
         if (zone != DropZone.Center)
         {
             RefreshGhostLook();   // 中心带 → 侧带：幽灵从 0.55 叠加回到 1.0 跟手
+            var hoverEntry = _hoverTile is null ? null : EntryOf(_hoverTile.DataContext);
+            // v2.9.2：同一文件夹上侧带抖动不再拆掉微开 —— 日志里大量"微开后插到左侧"即此
+            if (hoverEntry?.Kind == "folder" && ReferenceEquals(_peekTarget, hoverEntry))
+            {
+                _mergeTimer?.Stop();
+                _folderHoverTimer?.Stop(); // 侧带不再自动展开二层，避免误开
+                return;
+            }
             _dwellEntry = null;
             _mergeTimer?.Stop();
             _folderPeekTimer?.Stop();
@@ -5075,6 +5084,16 @@ public partial class MainWindow : Window
             return;
         }
 
+        // v2.9.2：已微开的文件夹 → 松手即放入，不要求仍停在中心带。
+        // 否则指针微偏到 Left/Right 会走 PlaceEntryBeside，表现为"拖入文件夹又不能用了"。
+        if (entry.Kind != "folder" && peekTarget is { Kind: "folder" }
+            && _slots.IndexOf(peekTarget) >= 0
+            && IsDropStillOnPeekFolder(dropPt, entry, tile, peekTarget))
+        {
+            AddToFolder(peekTarget, entry);
+            return;
+        }
+
         // BUG-075：松手点落在网格块外（最后一页放不下）且本页已满 → 不把后续图标整体
         // 后移挤乱之前的排布，直接新开一页接住这个图标
         if (entry.Kind != "folder"
@@ -5095,13 +5114,6 @@ public partial class MainWindow : Window
         {
             if (dropZone == DropZone.Center)
             {
-                // 文件夹已经掀开了 → 松手 = 放进去
-                if (entry.Kind != "folder" && dropTarget.Kind == "folder"
-                    && ReferenceEquals(peekTarget, dropTarget))
-                {
-                    AddToFolder(dropTarget, entry);
-                    return;
-                }
                 // 中心带与空白落点走**同一条**落库路径（SlotIndexAt = 预览用的几何格位），
                 // 这样"拖动中演的顺序"与"松手后的顺序"由同一个函数决定，不可能再分叉。
                 CommitInsertAtSlot(entry, dropPt, crossedPage);
@@ -5113,6 +5125,16 @@ public partial class MainWindow : Window
 
         // 空白处：放到最近的格位（后续条目顺延）
         CommitInsertAtSlot(entry, dropPt, crossedPage);
+    }
+
+    /// <summary>松手时指针是否仍对着已微开的文件夹（任意分区 / 该格间隙均算）。</summary>
+    private bool IsDropStillOnPeekFolder(
+        System.Windows.Point dropPt, AppEntry dragged, FrameworkElement? excludeTile, AppEntry peekFolder)
+    {
+        var (dropTarget, _, _) = ResolveDropTargetEx(dropPt, dragged, excludeTile);
+        if (ReferenceEquals(dropTarget, peekFolder)) return true;
+        var slot = SlotIndexAt(dropPt);
+        return slot >= 0 && slot < _slots.Count && ReferenceEquals(_slots[slot], peekFolder);
     }
 
     /// <summary>多选整组落到一层网格：抽出后按原相对顺序在落点连续插入。</summary>
