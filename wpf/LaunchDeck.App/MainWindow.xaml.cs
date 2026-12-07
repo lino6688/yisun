@@ -3322,6 +3322,9 @@ public partial class MainWindow : Window
             t.Stop();
             // v2.9.2：已开始拖拽则绝不进整理；也不提前 ReleaseMouseCapture（否则 500ms 后拖不动）
             if (_pressEntry is null || _dragging) return;
+            // v2.9.2：文件夹展开视图内长按禁止进整理——EnterWiggle 会 CloseFolder，
+            // 捕获随成员树销毁，表现为"文件夹里的应用拖不出来"。
+            if (_pressInFolderCard || FolderOverlay.Visibility == Visibility.Visible) return;
 
             _pulseTimer?.Stop();
             _pulseTile = null;
@@ -3335,6 +3338,7 @@ public partial class MainWindow : Window
             {
                 lift.Stop();
                 if (_dragging || _pressEntry is null) return; // 期间已经开始拖拽 → 不走整理模式
+                if (_pressInFolderCard || FolderOverlay.Visibility == Visibility.Visible) return;
                 // 仅在确认进入整理时才释放捕获；保留 _pressTile 供 EnterWiggle 使用
                 tile?.ReleaseMouseCapture();
                 EnterWiggle();         // FR-20：长按 ≥500ms 进入整理模式
@@ -3470,12 +3474,25 @@ public partial class MainWindow : Window
 #endif
     }
 
+    /// <summary>文件夹卡片边缘视为拖出带（卡片常几乎铺满屏宽，左右几乎没有外面）</summary>
+    private const double FolderDragOutEdgePx = 24.0;
+
+    /// <summary>指针是否仍在文件夹卡片「核心区」（不含边缘拖出带）</summary>
+    private bool IsInFolderCardCore(System.Windows.Point ptInCard)
+    {
+        if (FolderCard.ActualWidth <= 0 || FolderCard.ActualHeight <= 0) return false;
+        var edge = FolderDragOutEdgePx;
+        return ptInCard.X >= edge && ptInCard.Y >= edge
+            && ptInCard.X <= FolderCard.ActualWidth - edge
+            && ptInCard.Y <= FolderCard.ActualHeight - edge;
+    }
+
     /// <summary>从文件夹里往外拖时把卡片淡下去，让用户看清要落到的格子</summary>
     private void UpdateFolderDragOpacity(System.Windows.Point ptInCard)
     {
         if (FolderOverlay.Visibility != Visibility.Visible) return;
-        var inside = ptInCard.X >= 0 && ptInCard.Y >= 0
-            && ptInCard.X <= FolderCard.ActualWidth && ptInCard.Y <= FolderCard.ActualHeight;
+        // 与 HandleFolderMemberDrop 同源：边缘带也算"外面"，提前淡出提示可拖出
+        var inside = IsInFolderCardCore(ptInCard);
         var target = inside ? 1.0 : 0.28;
         if (Math.Abs(FolderOverlay.Opacity - target) < 0.02) return;
         FolderOverlay.BeginAnimation(OpacityProperty, null);
@@ -3703,6 +3720,8 @@ public partial class MainWindow : Window
         // Root（窗口根 Grid）永远可见，不会因翻页/重排失去捕获。
         _captureOnRoot = Mouse.Capture(Root, System.Windows.Input.CaptureMode.Element);
         _dragFromFolder = _pressInFolderCard;
+        if (_dragFromFolder)
+            ShowToast(Loc.T("Main.Toast.DragOutHint"), 1800);
         _dragPageChanged = false;
         _edgeArmed = true;
         _hoverTile = null;
@@ -5312,19 +5331,31 @@ public partial class MainWindow : Window
     /// <summary>文件夹成员松手：卡片内拖到另一成员上 = 文件夹内排序；卡片外 = 移出到落点格位</summary>
     private void HandleFolderMemberDrop(System.Windows.Input.MouseButtonEventArgs e, AppEntry entry)
     {
-        if (_openFolder is not { } folder || folder.Members is null) return;
+        // v2.9.2：若展开态在拖拽途中被关掉，仍按"含该成员的文件夹"落库，避免静默 return 把拖出吞掉
+        var folder = _openFolder;
+        if (folder?.Members is null || !folder.Members.Contains(entry))
+        {
+            folder = _slots.FirstOrDefault(x =>
+                x.Kind == "folder" && x.Members is { Count: > 0 } && x.Members.Contains(entry));
+        }
+        if (folder?.Members is null)
+        {
+            LogLaunch($"[文件夹] 拖出失败：找不到 '{entry.Name}' 所属文件夹");
+            ShowToast(Loc.T("Main.Toast.DragOutFail"), 2000);
+            return;
+        }
 
-        if (FolderCard.ActualWidth > 0)
+        if (FolderOverlay.Visibility == Visibility.Visible && FolderCard.ActualWidth > 0)
         {
             var inCard = e.GetPosition(FolderCard);
-            var inside = inCard.X >= 0 && inCard.Y >= 0
-                && inCard.X <= FolderCard.ActualWidth && inCard.Y <= FolderCard.ActualHeight;
-            if (inside)
+            // 卡片几乎铺满屏宽时，左右几乎没有"外面"：边缘带与 UpdateFolderDragOpacity 同源当拖出
+            if (IsInFolderCardCore(inCard))
             {
                 // BUG-080：与让位预览同源（几何取格），松手落点 = 预览停下的位置
                 var memberAt = MemberIndexAt(e.GetPosition(FolderMembers));
                 if (memberAt >= 0) ReorderMemberTo(folder, entry, memberAt);
-                return; // 卡片内其它位置：吸附回，不变
+                else ShowToast(Loc.T("Main.Toast.DragOutHint"), 1800);
+                return; // 卡片核心区其它位置：吸附回，不变
             }
         }
 
@@ -6022,7 +6053,8 @@ public partial class MainWindow : Window
     private void EnterWiggle()
     {
         if (_wiggleMode) return;
-        CloseFolder();
+        // v2.9.2：拖成员过程中不要关文件夹（捕获/视觉树会跟着塌），否则拖出必失败
+        if (!_dragging) CloseFolder();
         _wiggleMode = true;
         WiggleBadgeVisibility = Visibility.Visible;
         ApplyWiggle();

@@ -192,6 +192,8 @@
     <sys:String x:Key="Main.Folder.Untitled">Untitled folder</sys:String>
     <sys:String x:Key="Main.Folder.RenameTip">Click to rename</sys:String>
     <sys:String x:Key="Main.Toast.MergeHint">Release to merge into a folder</sys:String>
+    <sys:String x:Key="Main.Toast.DragOutHint">Drag outside the card (top/bottom edge) and release</sys:String>
+    <sys:String x:Key="Main.Toast.DragOutFail">Could not move the item out of the folder</sys:String>
     <sys:String x:Key="Main.Status">{0} items · page {1}/{2} · {3}</sys:String>
     <sys:String x:Key="Main.Status.Searching">Searching: {0} results · </sys:String>
     <sys:String x:Key="Main.Status.Scanning">Scanning…</sys:String>

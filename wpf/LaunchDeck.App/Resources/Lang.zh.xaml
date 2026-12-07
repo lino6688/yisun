@@ -192,6 +192,8 @@
     <sys:String x:Key="Main.Folder.Untitled">未命名文件夹</sys:String>
     <sys:String x:Key="Main.Folder.RenameTip">点击重命名</sys:String>
     <sys:String x:Key="Main.Toast.MergeHint">松手合并为文件夹</sys:String>
+    <sys:String x:Key="Main.Toast.DragOutHint">拖到卡片外（上下边缘）松手即可移出</sys:String>
+    <sys:String x:Key="Main.Toast.DragOutFail">无法移出文件夹，请重试</sys:String>
     <sys:String x:Key="Main.Status">共 {0} 个条目 · 第 {1}/{2} 页 · {3}</sys:String>
     <sys:String x:Key="Main.Status.Searching">搜索中：{0} 个结果 · </sys:String>
     <sys:String x:Key="Main.Status.Scanning">扫描中…</sys:String>
